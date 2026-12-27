@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>尾风 TAILWIND · 陪你工作的飞行背景</title>
+<link rel="stylesheet" href="css/style.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>✈️</text></svg>">
+</head>
+<body>
+<div id="app">
+  <canvas id="scene"></canvas>
+  <div id="vignette"></div>
+
+  <!-- ======= top bar ======= -->
+  <header id="topbar" class="hidden">
+    <div class="brand"><span class="brand-mark">✈</span><span class="brand-cn">尾风</span><span class="brand-en">TAILWIND</span></div>
+    <div class="top-route">
+      <span id="topDep">北京</span><span class="top-arrow">→</span><span id="topArr">上海</span>
+    </div>
+    <div class="top-clock">
+      <span id="topTimeIcon">☀</span>
+      <span id="topTime" class="mono">12:00</span>
+      <span class="top-clock-label">当地时刻</span>
+    </div>
+    <div class="top-actions">
+      <button id="btnSound" class="tbtn" title="声音开关 (M)"><span id="soundIcon">🔊</span><span id="soundLabel">声音开</span></button>
+      <button id="btnPause" class="tbtn" title="暂停 (空格)"><span id="pauseIcon">⏸</span><span id="pauseLabel">暂停</span></button>
+      <button id="btnZen" class="tbtn" title="隐藏全部界面，只留画面 (H)">◱<span id="zenLabel">纯净</span></button>
+      <button id="btnFull" class="tbtn" title="全屏 (F)">⛶<span id="fullLabel">全屏</span></button>
+      <button id="btnShot" class="tbtn" title="保存当前画面">📷<span>截图</span></button>
+      <button id="btnReplan" class="tbtn accent" title="重新选择航线">🧭<span>重新规划</span></button>
+    </div>
+  </header>
+
+  <!-- ======= control panel (always visible) ======= -->
+  <aside id="controls" class="hidden">
+    <div class="ctl-title">飞行台 <span>FLIGHT DECK</span></div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">时间流速</label>
+      <div class="chips" id="scaleChips">
+        <button data-scale="1">1×</button>
+        <button data-scale="5">5×</button>
+        <button data-scale="20" class="on">20×</button>
+        <button data-scale="60">60×</button>
+        <button data-scale="300">300×</button>
+      </div>
+      <div class="ctl-note" id="scaleNote">20× · 1 秒 ≈ 20 秒航程</div>
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">巡航高度 <output id="altOut" class="mono">2000 m</output></label>
+      <input type="range" id="altSlider" min="900" max="3200" step="50" value="2000">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">云量 <output id="cloudOut" class="mono">55%</output></label>
+      <input type="range" id="cloudSlider" min="0" max="100" step="1" value="55">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">相机俯角 <output id="pitchOut" class="mono">22°</output></label>
+      <input type="range" id="pitchSlider" min="5" max="30" step="1" value="22">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">视野 <output id="fovOut" class="mono">66°</output></label>
+      <input type="range" id="fovSlider" min="50" max="85" step="1" value="66">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">湍流 <output id="turbOut" class="mono">30%</output></label>
+      <input type="range" id="turbSlider" min="0" max="100" step="1" value="30">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">音量 <output id="volOut" class="mono">70%</output></label>
+      <input type="range" id="volSlider" min="0" max="100" step="1" value="70">
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">时间来源</label>
+      <div class="chips two" id="timeModeChips">
+        <button data-mode="real" class="on">真实时间</button>
+        <button data-mode="manual">手动时刻</button>
+      </div>
+      <input type="range" id="hourSlider" min="0" max="24" step="0.1" value="10" class="dim">
+      <div class="ctl-note" id="hourNote">跟随真实世界时钟与经度</div>
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">画质</label>
+      <select id="qualitySelect" class="ctl-select">
+        <option value="low">流畅</option>
+        <option value="medium">均衡</option>
+        <option value="high" selected>精致</option>
+      </select>
+    </div>
+
+    <div class="ctl-group">
+      <label class="ctl-label">世界数据</label>
+      <div class="chips two" id="worldChips">
+        <button data-world="real" class="on">真实卫星</button>
+        <button data-world="proc">程序化</button>
+      </div>
+      <div class="ctl-note" id="worldNote">Esri 卫星影像 · AWS 真实高程 · OSM 3D 城市</div>
+    </div>
+
+    <div class="ctl-group row">
+      <label class="check"><input type="checkbox" id="hudToggle" checked><span>航线面板</span></label>
+      <button id="btnReset" class="mini-btn">重置参数</button>
+    </div>
+    <div id="attribution">影像 © Esri / Maxar · 高程 AWS / Mapzen · 建筑 © OpenStreetMap 贡献者</div>
+  </aside>
+
+  <!-- ======= route HUD ======= -->
+  <section id="hud" class="hidden">
+    <div class="hud-head">
+      <div class="hud-route">
+        <span class="hud-code mono" id="hudDepCode">PEK</span>
+        <span class="hud-city" id="hudDepName">北京</span>
+        <span class="hud-path">—✈—</span>
+        <span class="hud-city" id="hudArrName">上海</span>
+        <span class="hud-code mono" id="hudArrCode">SHA</span>
+      </div>
+      <span class="phase-badge" id="phaseBadge">巡航</span>
+    </div>
+    <div class="ribbon-wrap">
+      <div class="ribbon" id="ribbon">
+        <div class="ribbon-fill" id="ribbonFill"></div>
+        <div class="ribbon-plane" id="ribbonPlane">✈</div>
+      </div>
+      <div class="ribbon-ticks" id="ribbonTicks"></div>
+      <div class="ribbon-ends"><span id="ribbonDep">北京</span><span id="ribbonArr">上海</span></div>
+    </div>
+    <div class="hud-grid">
+      <div class="hud-cell"><span class="hud-k">进度</span><span class="hud-v mono" id="hudProgress">0%</span></div>
+      <div class="hud-cell"><span class="hud-k">剩余航程</span><span class="hud-v mono" id="hudRemain">0 km</span></div>
+      <div class="hud-cell"><span class="hud-k">剩余航时</span><span class="hud-v mono" id="hudEta">--</span></div>
+      <div class="hud-cell"><span class="hud-k">高度</span><span class="hud-v mono" id="hudAlt">2000 m</span></div>
+      <div class="hud-cell"><span class="hud-k">地速</span><span class="hud-v mono" id="hudSpeed">220 km/h</span></div>
+      <div class="hud-cell"><span class="hud-k">当地时刻</span><span class="hud-v mono" id="hudClock">12:00</span></div>
+    </div>
+    <div class="hud-pos" id="hudPos">巡航中</div>
+  </section>
+
+  <!-- ======= key hints ======= -->
+  <div id="keys" class="hidden">
+    <span><kbd>A</kbd><kbd>D</kbd> 左右偏航</span>
+    <span><kbd>W</kbd><kbd>S</kbd> 升降高度</span>
+    <span>拖拽画面 同样可偏航/升降</span>
+    <span>松开自动回航线</span>
+    <span><kbd>空格</kbd> 暂停</span>
+    <span><kbd>M</kbd> 静音</span>
+    <span><kbd>H</kbd> 纯净</span>
+    <span><kbd>F</kbd> 全屏</span>
+  </div>
+
+  <button id="zenHint" title="恢复界面 (H)">◱ 按 H 恢复界面</button>
+
+  <div id="toast"></div>
+
+  <!-- ======= preflight ======= -->
+  <div id="preflight">
+    <div class="pf-bg"></div>
+    <div class="pf-inner">
+      <header class="pf-head">
+        <div class="pf-brand">
+          <span class="pf-logo">✈</span>
+          <div>
+            <h1>尾风 <span>TAILWIND</span></h1>
+            <p>把一段真实的航线，放在屏幕里慢慢飞。工作时的一扇舷窗。</p>
+          </div>
+        </div>
+        <div class="pf-live mono" id="pfLive">世界时钟 --:--</div>
+      </header>
+
+      <div class="pf-grid">
+        <div class="pf-col">
+          <section class="pf-card">
+            <h2><span class="num">01</span> 选择航线</h2>
+            <div class="route-picker">
+              <div class="city-field">
+                <label>出发城市</label>
+                <select id="depSelect"></select>
+              </div>
+              <button id="btnSwap" title="交换起降城市">⇄</button>
+              <div class="city-field">
+                <label>到达城市</label>
+                <select id="arrSelect"></select>
+              </div>
+            </div>
+            <div class="pf-sub-actions">
+              <button id="btnRandom" class="ghost-btn">🎲 随机一条航线</button>
+              <span class="pf-hint">航线按大圆距离计算，飞越真实经度与昼夜</span>
+            </div>
+          </section>
+
+          <section class="pf-card">
+            <h2><span class="num">02</span> 选择机型</h2>
+            <div class="fleet">
+              <div class="fleet-card active">
+                <div class="fleet-silhouette">🛩</div>
+                <div class="fleet-info">
+                  <strong>塞斯纳 172 Skyhawk</strong>
+                  <span>单发活塞 · 上单翼 · 巡航 220 km/h</span>
+                  <span class="fleet-tag">云下巡航 · 尾翼视角</span>
+                </div>
+              </div>
+              <div class="fleet-card soon">
+                <div class="fleet-silhouette">✈</div>
+                <div class="fleet-info"><strong>西锐 SR22</strong><span>即将加入机队</span></div>
+              </div>
+              <div class="fleet-card soon">
+                <div class="fleet-silhouette">✈</div>
+                <div class="fleet-info"><strong>钻石 DA40</strong><span>即将加入机队</span></div>
+              </div>
+            </div>
+            <div class="livery-row">
+              <span class="livery-label">涂装</span>
+              <div id="liverySwatches"></div>
+            </div>
+          </section>
+        </div>
+
+        <div class="pf-col">
+          <section class="pf-card stats-card">
+            <h2><span class="num">03</span> 航程统计</h2>
+            <div class="stat-big">
+              <div><span class="stat-num mono" id="stDist">--</span><span class="stat-unit">km</span><span class="stat-k">大圆距离</span></div>
+              <div><span class="stat-num mono" id="stTime">--</span><span class="stat-k">预计航时</span></div>
+            </div>
+            <ul class="stat-list">
+              <li><span>巡航速度</span><b class="mono">220 km/h</b></li>
+              <li><span>巡航高度</span><b class="mono">2000 m · 云层之下</b></li>
+              <li><span>世界数据</span><b class="mono" id="stWorld">卫星影像 + 真实高程 + 3D 城市</b></li>
+              <li><span>跨越时区</span><b class="mono" id="stTz">--</b></li>
+              <li><span>出发地此刻</span><b class="mono" id="stDepNow">--</b></li>
+              <li><span>预计落地时刻</span><b class="mono" id="stArrTime">--</b></li>
+            </ul>
+            <div class="pf-scale">
+              <label>时间流速 <span class="pf-hint">长航线可加速，随时可调</span></label>
+              <div class="chips" id="pfScaleChips">
+                <button data-scale="1">1× 真实</button>
+                <button data-scale="5">5×</button>
+                <button data-scale="20" class="on">20×</button>
+                <button data-scale="60">60×</button>
+                <button data-scale="300">300×</button>
+              </div>
+            </div>
+            <button id="btnTakeoff">启动引擎 · 起飞 <span>→</span></button>
+            <p class="pf-foot">起飞后可用 <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 临时偏航，松开即自动返回航线。</p>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======= arrival ======= -->
+  <div id="arrival" class="hidden">
+    <div class="ar-card">
+      <div class="ar-icon">🛬</div>
+      <h2>已抵达 · <span id="arCity">上海</span></h2>
+      <p class="ar-sub" id="arRoute">北京 → 上海</p>
+      <div class="ar-stats">
+        <div><span class="mono" id="arDist">--</span><label>航程 km</label></div>
+        <div><span class="mono" id="arTime">--</span><label>飞行航时</label></div>
+        <div><span class="mono" id="arClock">--</span><label>落地时刻</label></div>
+      </div>
+      <div class="ar-actions">
+        <button id="btnReturn" class="ghost-btn">↩ 返航飞回去</button>
+        <button id="btnNewRoute" class="ghost-btn">🎲 随机新航线</button>
+        <button id="btnReplan2" class="cta-small">重新规划航线</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="boot">正在生成世界…</div>
+</div>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js" } }
+</script>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>
