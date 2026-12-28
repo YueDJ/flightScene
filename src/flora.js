@@ -134,10 +134,10 @@ export function birchTexture() {
   return makeTex((g, W, H) => drawBirch(g, W, H));
 }
 
-/* 十字面片: 两片垂直面片, 每片正反两向 → 8 三角面; 法线朝上, 受光柔和像体积树冠 */
+/* 三片交叉面片 (0°/60°/120°): 每片正反两向 → 12 三角面; 法线朝上, 受光柔和像体积树冠, 高空俯视轮廓更饱满 */
 export function crossTreeGeometry() {
   const pos = [], uv = [], nor = [], idx = [];
-  for (const ang of [0, Math.PI / 2]) {
+  for (const ang of [0, Math.PI / 3, Math.PI * 2 / 3]) {
     const c = Math.cos(ang), s = Math.sin(ang);
     const base = pos.length / 3;
     const corners = [[-0.5, 0], [0.5, 0], [0.5, 2], [-0.5, 2]];

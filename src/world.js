@@ -171,15 +171,16 @@ function addTerrainDetailFlag(mat, roadU) {
     shader.uniforms.uCloudOff = roadU.uCloudOff;
     shader.uniforms.uCloudTh = roadU.uCloudTh;
     shader.uniforms.uCloudAmt = roadU.uCloudAmt;
-    shader.vertexShader = 'attribute float aShade;\nvarying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\n' + shader.vertexShader.replace(
+    shader.vertexShader = 'attribute float aShade;\nvarying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nvarying float vTrueY;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
-      '#include <begin_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n vShade = aShade;\n vWNorm = normal;'
+      '#include <begin_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n vShade = aShade;\n vWNorm = normal;\n vTrueY = position.y;'
     );
-    shader.fragmentShader = 'varying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nuniform float uSeed;\nuniform vec2 uOrigin;\nuniform sampler2D uDetail;\nuniform sampler2D uRock;\nuniform vec2 uCloudOff;\nuniform float uCloudTh;\nuniform float uCloudAmt;\n' + DETAIL_GLSL + FLAG_GLSL + shader.fragmentShader
+    shader.fragmentShader = 'varying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nvarying float vTrueY;\nuniform float uSeed;\nuniform vec2 uOrigin;\nuniform sampler2D uDetail;\nuniform sampler2D uRock;\nuniform vec2 uCloudOff;\nuniform float uCloudTh;\nuniform float uCloudAmt;\n' + DETAIL_GLSL + FLAG_GLSL + shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
-        float twDist = distance(vWPos, cameraPosition);
+        // vTrueY: 顶点真实海拔 (镜像倒影通道中场景 y 轴翻转, 仍用真实高度驱动雪线/岸线/岩石)
+        float twH = vTrueY;
+        float twDist = distance(vec3(vWPos.x, twH, vWPos.z), cameraPosition);
         vec2 twW = vec2(vWPos.x + uOrigin.x, uOrigin.y - vWPos.z);
-        float twH = vWPos.y;
         float twSlope = clamp(1.0 - vWNorm.y, 0.0, 1.0);
         diffuseColor.rgb *= vShade;
         // 多尺度地表肌理: 近景草皮/颗粒 → 中景斑块, 消除光滑纯色坡面
@@ -300,14 +301,39 @@ function addTerrainDetailFlag(mat, roadU) {
       .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
         {
           vec2 twW2 = vec2(vWPos.x + uOrigin.x, uOrigin.y - vWPos.z);
+          vec3 gw = vec3(0.0);
+          float twSlopeN = clamp(1.0 - vWNorm.y, 0.0, 1.0);
           float twFadeB = 1.0 - smoothstep(30.0, 170.0, twDist);
           if (twFadeB > 0.001) {
             vec2 q = twW2 * 0.11; float ee = 0.6;
             float h0 = twNoise(q), hx = twNoise(q + vec2(ee, 0.0)), hz = twNoise(q + vec2(0.0, ee));
-            float slK = mix(0.25, 0.10, clamp((twSlope - 0.12) / 0.2, 0.0, 1.0)) * (1.0 - roadM * 0.8);
-            vec3 gw = vec3(-(hx - h0) * slK, 0.0, -(hz - h0) * slK) * twFadeB;
-            normal = normalize(normal + (viewMatrix * vec4(gw, 0.0)).xyz);
+            float slK = mix(0.25, 0.10, clamp((twSlopeN - 0.12) / 0.2, 0.0, 1.0)) * (1.0 - roadM * 0.8);
+            gw += vec3(-(hx - h0) * slK, 0.0, -(hz - h0) * slK) * twFadeB;
+            // 近景草皮/碎石细颗粒凹凸 (数米尺度, 低空掠过时地表不再平滑)
+            vec2 qs = twW2 * 0.36 + vec2(1.7, 4.3); float es = 0.6;
+            float s0 = twNoise(qs), sx = twNoise(qs + vec2(es, 0.0)), sz = twNoise(qs + vec2(0.0, es));
+            float sK = mix(0.30, 0.17, clamp((twSlopeN - 0.12) / 0.2, 0.0, 1.0)) * (1.0 - roadM * 0.75);
+            gw += vec3(-(sx - s0) * sK, 0.0, -(sz - s0) * sK) * twFadeB;
           }
+          // 中景起伏 (150m~数公里): 草甸与山体表面的中尺度沟壑/鼓包明暗
+          float twFadeR = smoothstep(70.0, 360.0, twDist) * (1.0 - smoothstep(2200.0, 5600.0, twDist));
+          if (twFadeR > 0.001) {
+            vec2 qm = twW2 * 0.0125 + vec2(4.7, 1.3); float em = 0.7;
+            float m0 = twNoise(qm), mx = twNoise(qm + vec2(em, 0.0)), mz = twNoise(qm + vec2(0.0, em));
+            float mK = mix(0.17, 0.34, clamp((twSlopeN - 0.06) / 0.24, 0.0, 1.0)) * (1.0 - roadM * 0.9);
+            gw += vec3(-(mx - m0) * mK, 0.0, -(mz - m0) * mK) * twFadeR;
+          }
+          // 岩壁层理凹凸: 纹理梯度令岩面在斜光下有真实棱线与沟槽
+          float twRockFade = smoothstep(0.085, 0.22, twSlopeN + smoothstep(860.0, 1280.0, vTrueY) * 0.05) * (1.0 - smoothstep(1100.0, 4200.0, twDist));
+          if (twRockFade > 0.001) {
+            vec2 ru = vec2((twW2.x + twW2.y * 0.6) * 0.0030 + vTrueY * 0.0011, vTrueY * 0.0058);
+            float rr0 = texture2D(uRock, ru).r;
+            float rrx = texture2D(uRock, ru + vec2(0.012, 0.0)).r;
+            float rrz = texture2D(uRock, ru + vec2(0.0, 0.012)).r;
+            float rK = 0.72 * twRockFade * (1.0 - roadM);
+            gw += vec3(-(rrx - rr0) * rK, 0.0, -(rrz - rr0) * rK);
+          }
+          if (dot(gw, gw) > 1e-8) normal = normalize(normal + (viewMatrix * vec4(gw, 0.0)).xyz);
         }`);
   };
 }
@@ -563,7 +589,7 @@ void main(){
   #include <fog_fragment>
 }`;
 
-/* 旗舰场景水面: 低对比深浅水色 / 噪声梯度缓波法线 / 菲涅尔天空反射 / 太阳高光 / 云影
+/* 旗舰场景水面: 低对比深浅水色 / 噪声梯度缓波法线 / 平面倒影 (镜像场景 RT) / 太阳高光 / 云影
    岸线: 平滑宽过渡 + 贴岸压暗; 不使用高频亮边/圈状浪花, 飞行中水线稳定不闪烁 */
 const WATER_HI_FRAG = `
 varying vec3 vWorld; varying vec3 vView;
@@ -571,6 +597,7 @@ uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 
 uniform vec3 uDeep; uniform vec3 uShallow; uniform float uNight; uniform vec2 uOrigin;
 uniform sampler2D uHeightTex; uniform vec2 uHCenter; uniform float uHSpan; uniform float uIce;
 uniform vec2 uCloudOff; uniform float uCloudTh; uniform float uCloudAmt;
+uniform sampler2D uReflTex; uniform float uReflOn; uniform vec2 uRes;
 #include <fog_pars_fragment>
 float wHash(vec2 p){ p = fract(p*vec2(123.34, 345.45)); p += dot(p, p+34.345); return fract(p.x*p.y); }
 float wNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -628,11 +655,24 @@ void main(){
   float fres = 0.035 + 0.965 * pow(1.0 - ndv, 5.0);
   vec3 R = reflect(-V, n);
   float rUp = clamp(R.y, 0.0, 1.0);
+  // 反射: 优先使用真实平面倒影 (镜像场景 + 天空), 低画质回退程序化天空反射
   vec3 skyR = mix(uSky, uZenith, pow(rUp, 0.55));
-  // 倒影中的云影/远山明暗, 避免镜面过于均匀
   float refN = wNoise(wW * 0.00042 + vec2(3.7, 1.1)) * 0.6 + wNoise(wW * 0.0013 + vec2(8.2, 4.4)) * 0.4;
   skyR *= 0.84 + 0.28 * refN;
-  vec3 col = mix(body, skyR, clamp(fres, 0.0, 1.0) * 0.86);
+  vec3 col;
+  if (uReflOn > 0.5) {
+    vec2 ruv = gl_FragCoord.xy / uRes;
+    vec3 tnV = (viewMatrix * vec4(-wg.x, 0.0, wg.y, 0.0)).xyz;
+    float dk = 0.050 * (1.0 - 0.55 * smoothstep(500.0, 4500.0, distW));
+    ruv = clamp(ruv + tnV.xy * dk, vec2(0.002), vec2(0.998));
+    vec3 rfC = texture2D(uReflTex, ruv).rgb;
+    // 掠射角增反: 俯视时仍能读出清晰倒影, 大俯角保留深水色
+    float graze = pow(1.0 - ndv, 1.6);
+    float reflM = clamp(0.10 + 0.62 * graze + fres * 0.6, 0.0, 0.96);
+    col = mix(body, rfC, reflM);
+  } else {
+    col = mix(body, skyR, clamp(fres, 0.0, 1.0) * 0.86);
+  }
   // 太阳与天空高光
   vec3 L = normalize(uSunDir);
   float sd = max(dot(R, L), 0.0);
@@ -686,7 +726,19 @@ const CATS = {
 export class World {
   constructor(scene, renderer) {
     this.scene = scene;
+    this.renderer = renderer;
     this.scDef = null;
+    // 平面倒影资源: 镜像相机 (脱离场景树, 手动同步主相机矩阵), 裁剪面常驻全局 (避免渲染管线二次编译)
+    this.reflRT = null;
+    this.reflCam = new THREE.PerspectiveCamera();
+    this.reflCam.matrixAutoUpdate = false;
+    this.reflCam.matrixWorldAutoUpdate = false;
+    this._reflClip = new THREE.Plane(new THREE.Vector3(0, 1, 0), 1e6);
+    this._reflN = new THREE.Vector3(0, 1, 0);
+    this._reflSize = new THREE.Vector2();
+    this._reflMirror = new THREE.Matrix4().set(1, 0, 0, 0, 0, -1, 0, 2 * WATER_Y, 0, 0, 1, 0, 0, 0, 0, 1);
+    this._reflShadow = new THREE.Matrix4();
+    if (renderer) renderer.clippingPlanes = [this._reflClip];
     this.quality = 'high';
     this.anchorAlong = 0; this.anchorX = 0;
     this.cellAlong = 1e9; this.cellX = 1e9;
@@ -747,6 +799,7 @@ export class World {
         uHeightTex: { value: this.hmapTex }, uHCenter: { value: this.hmapCenter },
         uHSpan: { value: this.hmapSpan }, uIce: { value: 0 },
         uCloudOff: { value: new THREE.Vector2() }, uCloudTh: { value: 0.55 }, uCloudAmt: { value: 0 },
+        uReflTex: { value: null }, uReflOn: { value: 0 }, uRes: { value: new THREE.Vector2(2, 2) },
       },
     ]);
     this.waterMat = new THREE.ShaderMaterial({
@@ -972,7 +1025,76 @@ export class World {
     wu.uDeep.value.setHex(sc.waterDeep, THREE.SRGBColorSpace);
     wu.uShallow.value.setHex(sc.waterShallow, THREE.SRGBColorSpace);
     wu.uIce.value = sc.water === 'ice' ? 1 : 0;
+    wu.uReflOn.value = 0;
     for (const t of this.turbines) { t.g.visible = false; t.period = null; }
+  }
+
+  /* ---------- 旗舰场景平面倒影 ----------
+     把整个场景关于水面镜像 (scene.scale.y = -1), 用与主相机相同投影/视角的独立相机渲染到半分辨率 RT。
+     天空穹顶局部 y 取反后重新居中到相机 → 其 vDir 恰好等于反射方向, 云/太阳倒影与天空完全一致。
+     镜像主要靠 det<0 的对象绕序自动翻转 (three.js 原生支持); 地形海拔相关着色用真实高度 varying 还原。
+     阴影复用主视图上一帧阴影图: 阴影视图矩阵右乘镜像矩阵即可得到镜像世界的正确阴影坐标, 无需重绘 4096 阴影图。 */
+  renderReflection(camera, renderer, quality, sky) {
+    const wu = this.waterUniforms;
+    const sc = this.scDef;
+    const sun = sky && sky.sunLight;
+    const on = !!sc && !!sc.flagship && quality !== 'low' && !!sun && !!sun.shadow.map && this.renderer;
+    if (!on) { wu.uReflOn.value = 0; return; }
+    const r = renderer;
+    r.getDrawingBufferSize(this._reflSize);
+    const W = this._reflSize.x, H = this._reflSize.y;
+    if (W < 8 || H < 8) { wu.uReflOn.value = 0; return; }
+    if (!this.reflRT) {
+      this.reflRT = new THREE.WebGLRenderTarget(2, 2, { type: THREE.HalfFloatType, depthBuffer: true, samples: 2 });
+      this.reflRT.texture.minFilter = THREE.LinearFilter;
+      this.reflRT.texture.magFilter = THREE.LinearFilter;
+      this.reflRT.texture.generateMipmaps = false;
+    }
+    const rw = Math.max(2, Math.round(W * 0.5)), rh = Math.max(2, Math.round(H * 0.5));
+    if (this.reflRT.width !== rw || this.reflRT.height !== rh) this.reflRT.setSize(rw, rh);
+
+    camera.updateMatrixWorld();
+    const rc = this.reflCam;
+    rc.projectionMatrix.copy(camera.projectionMatrix);
+    rc.projectionMatrixInverse.copy(camera.projectionMatrixInverse);
+    rc.matrix.copy(camera.matrixWorld);
+    rc.matrixWorld.copy(camera.matrixWorld);
+    rc.matrixWorldInverse.copy(camera.matrixWorldInverse);
+    rc.matrixWorldNeedsUpdate = false;
+
+    const dome = sky.dome;
+    const ce = camera.matrixWorld.elements;
+    const cy = ce[13];
+    const prevDomeY = dome.position.y;
+    dome.position.y = -cy;
+    this.scene.scale.y = -1;
+    this.scene.position.y = 2 * WATER_Y;
+    this.scene.updateMatrixWorld(true);
+
+    this.water.visible = false;
+    this._reflClip.set(this._reflN.set(0, -1, 0), WATER_Y);
+    const prevAuto = r.shadowMap.autoUpdate;
+    r.shadowMap.autoUpdate = false;
+    const sm = sun.shadow.matrix;
+    this._reflShadow.copy(sm);
+    sm.multiplyMatrices(this._reflShadow, this._reflMirror);
+    const prevTarget = r.getRenderTarget();
+    r.setRenderTarget(this.reflRT);
+    r.render(this.scene, rc);
+
+    sm.copy(this._reflShadow);
+    r.shadowMap.autoUpdate = prevAuto;
+    this._reflClip.set(this._reflN.set(0, 1, 0), 1e6);
+    this.water.visible = true;
+    dome.position.y = prevDomeY;
+    this.scene.scale.y = 1;
+    this.scene.position.y = 0;
+    this.scene.updateMatrixWorld(true);
+    r.setRenderTarget(prevTarget);
+
+    wu.uReflTex.value = this.reflRT.texture;
+    wu.uReflOn.value = 1;
+    wu.uRes.value.set(W, H);
   }
 
   /* ---------- 地形: 静态世界瓦片 ---------- */

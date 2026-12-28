@@ -481,6 +481,7 @@ function tick(dt) {
   if (S.mode !== 'paused') stepSim(dt);
   else { aircraft.update(dt, 0.4, sky.night); aircraft.camera.getWorldPosition(camWorld); }
   updateHUD(dt);
+  world.renderReflection(aircraft.camera, renderer, S.quality, sky);
   post.render(scene, aircraft.camera, exposure, bloom, S.elapsed);
 }
 function frame(now) {
@@ -647,6 +648,7 @@ $('btnPause').addEventListener('click', togglePause);
 $('btnReplan').addEventListener('click', enterPreflight);
 $('btnShot').addEventListener('click', screenshot);
 function screenshot() {
+  world.renderReflection(aircraft.camera, renderer, S.quality, sky);
   post.render(scene, aircraft.camera, exposure, bloom, S.elapsed);
   const a = document.createElement('a');
   a.download = `tailwind-${S.sceneId}-${Date.now()}.png`;

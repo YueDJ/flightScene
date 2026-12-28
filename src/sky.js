@@ -59,7 +59,33 @@ void main(){
     float tw = 0.6 + 0.4*sin(h*900.0 + cell.x*3.1);
     col += vec3(0.9,0.93,1.0) * star * tw * uNight * smoothstep(0.0,0.2,d.y) * 0.9;
   }
-  // 程序化云层 (旗舰场景): 视线投影到高空平面, 世界锚定并随风漂移, 沿太阳方向差分求受光
+  // 卷云: 更高空的纤细丝缕 (约 9km), 只在部分天区成片出现, 斜向风切拉伸
+  if (uCloudOn > 0.5 && d.y > 0.015) {
+    float tHi = (9000.0 - uCamPos.y) / max(d.y, 0.015);
+    vec2 hp = uCamPos.xz + d.xz * tHi - vec2(uCloudT * 18.0, uCloudT * 7.5);
+    float patchM = smoothstep(0.54, 0.82, clFbm2(hp * 0.000034 + vec2(2.3, 6.1)));
+    patchM *= (1.0 - smoothstep(36000.0, 85000.0, tHi)) * smoothstep(0.015, 0.10, d.y);
+    if (patchM > 0.002) {
+      vec2 hq = hp * 0.00014;
+      vec2 hr = vec2(hq.x * 0.82 + hq.y * 0.57, hq.y * 0.82 - hq.x * 0.57);
+      hr = vec2(hr.x * 0.58, hr.y * 2.8);
+      float hw = clFbm2(hr * 0.85 + vec2(5.1, 2.7));
+      // 沿丝缕方向弯曲扰动, 得到羽毛状散丝而非平直条纹
+      float hn = clFbm3(vec2(hr.x * 2.1 + hw * 1.6, hr.y * 0.85 + hw * 2.6) + vec2(8.3, 1.9));
+      float wis = smoothstep(0.54, 0.82, hn * 0.70 + hw * 0.30);
+      float cir = wis * patchM;
+      if (cir > 0.002) {
+        vec3 cirLit = mix(uSunColor, vec3(1.0), 0.55) * 1.0;
+        vec3 cirShade = mix(uHorizon, uZenith, 0.40) * 0.80;
+        float sunH = pow(max(dot(d, uSunDir), 0.0), 6.0);
+        vec3 cirC = mix(cirShade, cirLit, clamp(0.40 + 0.40 * hw + 0.30 * sunH, 0.0, 1.0));
+        cirC += uSunColor * pow(max(dot(d, uSunDir), 0.0), 9.0) * 0.18;
+        cirC *= 1.0 - uNight * 0.86;
+        col = mix(col, cirC, cir * 0.36);
+      }
+    }
+  }
+  // 程序化积云层 (旗舰场景): 视线投影到高空平面, 世界锚定并随风漂移, 沿太阳方向差分求受光
   if (uCloudOn > 0.5 && d.y > 0.004) {
     float tHit = (4200.0 - uCamPos.y) / max(d.y, 0.004);
     vec2 cp = uCamPos.xz + d.xz * tHit - vec2(uCloudT * 8.0, uCloudT * 3.0);
