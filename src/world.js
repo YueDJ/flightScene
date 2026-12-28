@@ -589,8 +589,9 @@ void main(){
   #include <fog_fragment>
 }`;
 
-/* 旗舰场景水面: 低对比深浅水色 / 噪声梯度缓波法线 / 平面倒影 (镜像场景 RT) / 太阳高光 / 云影
-   岸线: 平滑宽过渡 + 贴岸压暗; 不使用高频亮边/圈状浪花, 飞行中水线稳定不闪烁 */
+/* 旗舰场景水面: 风场驱动的多波段各向异性波纹 (涌浪/中浪/碎浪/毛细波, 阵风斑块 + 域扭曲 + 距离 LOD),
+   倒影按扰动反射方向与平静反射方向的屏幕投影差做角偏移 (与视角/距离物理一致), 菲涅尔混合深浅水色,
+   太阳波光与波峰散射, 平面倒影 RT + 远处柔化; 岸线保持宽过渡无高频浪花, 水线稳定不闪烁 */
 const WATER_HI_FRAG = `
 varying vec3 vWorld; varying vec3 vView;
 uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uSky; uniform vec3 uZenith;
@@ -598,14 +599,20 @@ uniform vec3 uDeep; uniform vec3 uShallow; uniform float uNight; uniform vec2 uO
 uniform sampler2D uHeightTex; uniform vec2 uHCenter; uniform float uHSpan; uniform float uIce;
 uniform vec2 uCloudOff; uniform float uCloudTh; uniform float uCloudAmt;
 uniform sampler2D uReflTex; uniform float uReflOn; uniform vec2 uRes;
+uniform mat4 uViewProj;
 #include <fog_pars_fragment>
 float wHash(vec2 p){ p = fract(p*vec2(123.34, 345.45)); p += dot(p, p+34.345); return fract(p.x*p.y); }
 float wNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   float a=wHash(i), b=wHash(i+vec2(1.0,0.0)), c=wHash(i+vec2(0.0,1.0)), d=wHash(i+vec2(1.0,1.0));
   return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }
-vec2 wGrad(vec2 p){
+// 噪声值 + q 空间前向差分梯度 (步长 0.37): 每层仅 3 次采样
+vec3 wNG(vec2 p){
   float n0 = wNoise(p);
-  return vec2(wNoise(p + vec2(0.37, 0.0)) - n0, wNoise(p + vec2(0.0, 0.37)) - n0);
+  return vec3(n0, wNoise(p + vec2(0.37, 0.0)) - n0, wNoise(p + vec2(0.0, 0.37)) - n0);
+}
+// 各向异性波段的 q 空间梯度映射回世界梯度: ax/ay 为沿风/垂直风向的波数缩放
+vec2 wBand(vec3 nd, vec2 ax, vec2 ay, float amp){
+  return (nd.y * ax + nd.z * ay) * (amp / 0.37);
 }
 float sampleH(sampler2D tex, vec2 center, vec2 xz){
   vec2 uv = (xz - center) / uHSpan + 0.5;
@@ -623,63 +630,131 @@ void main(){
   float sn = wNoise(wW * 0.017 + vec2(4.1, 2.3)) * 0.65 + wNoise(wW * 0.043 + vec2(1.7, 8.2)) * 0.35;
   float shallowT = 1.0 - smoothstep(0.0, 22.0, depth + (sn - 0.5) * 4.0);
   shallowT = pow(shallowT, 1.35) * (0.70 + 0.30 * sn);
-  vec3 body = mix(uDeep, uShallow, clamp(shallowT * 0.22, 0.0, 1.0));
+  vec3 body = mix(uDeep, uShallow, clamp(shallowT * 0.24, 0.0, 1.0));
   // 大尺度水体明暗变化
   float wn = wNoise(wW * 0.00028 + vec2(t * 0.003, 0.0)) * 0.6 + wNoise(wW * 0.0009 + vec2(0.0, t * 0.002)) * 0.4;
-  body *= 0.88 + 0.26 * wn;
+  body *= 0.90 + 0.22 * wn;
   // 贴岸暗带: 湿岸遮蔽令水陆交界低对比自然衔接
   float bankD = 1.0 - smoothstep(0.0, 7.0, depth);
   body *= 1.0 - 0.30 * bankD;
   float waterA = mix(0.34, 1.0, smoothstep(0.0, 14.0, depth + (sn - 0.5) * 5.0));
-  // 波面法线: 多尺度噪声梯度 (无规则方向条纹), 各尺度随视距衰减防闪烁
-  vec2 wg = vec2(0.0);
-  float fFar = 1.0 - smoothstep(1800.0, 8000.0, distW);
-  float fMid = 1.0 - smoothstep(350.0, 1900.0, distW);
-  float fNear = 1.0 - smoothstep(110.0, 650.0, distW);
-  if (fFar > 0.001) {
-    wg += wGrad(wW * 0.0105 + vec2(t * 0.016, t * 0.009)) * 0.100 * fFar;
-    wg += wGrad(wW * 0.029 - vec2(t * 0.024, -t * 0.014)) * 0.085 * fFar;
+
+  // ---- 风场驱动的多波段波纹 ----
+  vec2 wd = normalize(vec2(0.80, 0.60));        // 主风向 (真实世界 xz)
+  vec2 wp = vec2(-wd.y, wd.x);
+  vec2 wd2 = normalize(wd - wp * 0.45);         // 斜向次波列
+  vec2 wp2 = vec2(-wd2.y, wd2.x);
+  vec2 wind = vec2(dot(wW, wd), dot(wW, wp));
+  vec2 wind2 = vec2(dot(wW, wd2), dot(wW, wp2));
+  // 阵风斑块: 沿风向拉长并缓慢漂移, 阵风处碎浪更密 (湖面风纹明暗交错)
+  float gn = 0.65 * wNoise(vec2(wind.x * 0.0020 - t * 0.016, wind.y * 0.0048 + 2.1))
+           + 0.35 * wNoise(vec2(wind.x * 0.0056 - t * 0.030, wind.y * 0.0128 + 7.4));
+  float gust = smoothstep(0.30, 0.78, gn);
+  float gustA = mix(0.42, 1.0, gust);
+  // 低频谱域扭曲: 打散规则噪声格点, 让波峰线自然弯曲
+  vec2 warp = (vec2(wNoise(wW * 0.0034 + vec2(t * 0.010, 3.1)),
+                    wNoise(wW * 0.0034 + vec2(7.7, -t * 0.008))) - 0.5) * 1.5;
+
+  vec2 g = vec2(0.0);           // 世界 xz 波高梯度 (dh/dx, dh/dz)
+  float hW = 0.0, hSum = 0.0001;
+  // 长涌浪 (40~110m): 决定远处倒影的大尺度起伏
+  float kSwell = 1.0 - smoothstep(5000.0, 15000.0, distW);
+  if (kSwell > 0.001) {
+    vec3 nd = wNG(vec2(wind.x * 0.022 - t * 0.085, wind.y * 0.0085 + 3.7));
+    g += wBand(nd, wd * 0.022, wp * 0.0085, 2.5) * kSwell;
+    hW += nd.x * 0.34 * kSwell; hSum += 0.34 * kSwell;
+    vec3 nd2 = wNG(vec2(wind2.x * 0.030 - t * 0.11, wind2.y * 0.011 + 8.9));
+    g += wBand(nd2, wd2 * 0.030, wp2 * 0.011, 1.45) * kSwell;
+    hW += nd2.x * 0.22 * kSwell; hSum += 0.22 * kSwell;
   }
-  if (fMid > 0.001) {
-    wg += wGrad(wW * 0.074 + vec2(t * 0.052, t * 0.031)) * 0.068 * fMid;
-    vec2 st = wW * vec2(0.042, 0.120) + vec2(t * 0.085, 0.0);
-    vec2 st2 = wW * vec2(0.120, 0.042) - vec2(0.0, t * 0.065);
-    wg += vec2(wNoise(st) - 0.5, wNoise(st2) - 0.5) * 0.070 * fMid;
+  // 中尺度风浪 (8~25m)
+  float kMid = 1.0 - smoothstep(1800.0, 6500.0, distW);
+  if (kMid > 0.001) {
+    vec3 nd = wNG(vec2(wind.x * 0.080 - t * 0.26, wind.y * 0.034 + 1.3) + warp * 1.1);
+    g += wBand(nd, wd * 0.080, wp * 0.034, 0.84 * mix(0.78, 1.0, gust)) * kMid;
+    hW += nd.x * 0.30 * kMid; hSum += 0.30 * kMid;
+    vec3 nd2 = wNG(vec2(wind2.x * 0.115 - t * 0.34, wind2.y * 0.046 + 6.2) + warp * 0.9);
+    g += wBand(nd2, wd2 * 0.115, wp2 * 0.046, 0.56 * mix(0.75, 1.0, gust)) * kMid;
+    hW += nd2.x * 0.20 * kMid; hSum += 0.20 * kMid;
   }
-  if (fNear > 0.001) {
-    wg += wGrad(wW * 0.195 + vec2(t * 0.13, -t * 0.08)) * 0.055 * fNear;
-    wg += wGrad(wW * 0.47 - vec2(t * 0.21, -t * 0.16)) * 0.040 * fNear;
+  // 小碎浪 (3~8m)
+  float kChop = 1.0 - smoothstep(420.0, 1700.0, distW);
+  if (kChop > 0.001) {
+    vec3 nd = wNG(vec2(wind.x * 0.215 - t * 0.58, wind.y * 0.100 + 4.4) + warp * 0.85);
+    g += wBand(nd, wd * 0.215, wp * 0.100, 0.36 * gustA) * kChop;
+    hW += nd.x * 0.20 * kChop; hSum += 0.20 * kChop;
+    vec3 nd2 = wNG(vec2(wind2.x * 0.27 - t * 0.66, wind2.y * 0.13 + 2.8) - warp * 0.7);
+    g += wBand(nd2, wd2 * 0.27, wp2 * 0.13, 0.27 * gustA) * kChop;
+    hW += nd2.x * 0.14 * kChop; hSum += 0.14 * kChop;
   }
-  vec3 n = normalize(vec3(-wg.x, 1.0, wg.y));
+  // 细波与毛细波 (仅近景): 细碎波纹与波光
+  float kFine = 1.0 - smoothstep(100.0, 480.0, distW);
+  if (kFine > 0.001) {
+    vec3 nd = wNG(vec2(wind.x * 0.62 - t * 1.15, wind.y * 0.33 + 9.1) + warp * 0.6);
+    g += wBand(nd, wd * 0.62, wp * 0.33, 0.105 * gustA) * kFine;
+    hW += nd.x * 0.10 * kFine; hSum += 0.10 * kFine;
+  }
+  float kCap = 1.0 - smoothstep(45.0, 190.0, distW);
+  if (kCap > 0.001) {
+    vec3 nd = wNG(vec2(wind.x * 1.28 - t * 1.85, wind.y * 0.78 + 1.7) + warp * 0.4);
+    g += wBand(nd, wd * 1.28, wp * 0.78, 0.048 * gustA * gustA) * kCap;
+  }
+  float gs = length(g);
+  if (gs > 0.34) g *= 0.34 / gs;
+  vec3 n = normalize(vec3(-g.x, 1.0, g.y));
+  float crestF = clamp((hW / hSum - 0.5) * 3.2, -1.0, 1.0);
   float ndv = max(dot(n, V), 0.0);
-  float fres = 0.035 + 0.965 * pow(1.0 - ndv, 5.0);
   vec3 R = reflect(-V, n);
+  vec3 L = normalize(uSunDir);
+  float dayK = 1.0 - uNight;
+
+  // 波峰/波谷明暗与浅层透光: 波谷更沉, 波峰略亮且偏青绿
+  body *= 0.94 + 0.12 * crestF;
+  float backlit = max(dot(-V, L), 0.0);
+  body += uShallow * (0.34 * max(crestF, 0.0) * (0.30 + 0.70 * backlit) * dayK);
+
   float rUp = clamp(R.y, 0.0, 1.0);
   // 反射: 优先使用真实平面倒影 (镜像场景 + 天空), 低画质回退程序化天空反射
   vec3 skyR = mix(uSky, uZenith, pow(rUp, 0.55));
   float refN = wNoise(wW * 0.00042 + vec2(3.7, 1.1)) * 0.6 + wNoise(wW * 0.0013 + vec2(8.2, 4.4)) * 0.4;
   skyR *= 0.84 + 0.28 * refN;
+  // 菲涅尔 (水 F0≈0.02): 掠射角倒影为主, 大俯角透出深水色; 波面倾斜让反射率随波峰碎裂变化
+  float fres = 0.028 + 0.972 * pow(1.0 - ndv, 4.6);
   vec3 col;
   if (uReflOn > 0.5) {
-    vec2 ruv = gl_FragCoord.xy / uRes;
-    vec3 tnV = (viewMatrix * vec4(-wg.x, 0.0, wg.y, 0.0)).xyz;
-    float dk = 0.050 * (1.0 - 0.55 * smoothstep(500.0, 4500.0, distW));
-    ruv = clamp(ruv + tnV.xy * dk, vec2(0.002), vec2(0.998));
-    vec3 rfC = texture2D(uReflTex, ruv).rgb;
-    // 掠射角增反: 俯视时仍能读出清晰倒影, 大俯角保留深水色
-    float graze = pow(1.0 - ndv, 1.6);
-    float reflM = clamp(0.10 + 0.62 * graze + fres * 0.6, 0.0, 0.96);
-    col = mix(body, rfC, reflM);
+    // 角投影偏移: 镜像空间里把扰动反射方向与平静反射方向 (-V) 投影到屏幕, 差值即波纹对倒影的真实偏移
+    vec3 dP = vec3(R.x, -R.y, R.z);
+    vec4 c0 = uViewProj * vec4(cameraPosition - V * 4000.0, 1.0);
+    vec4 c1 = uViewProj * vec4(cameraPosition + dP * 4000.0, 1.0);
+    vec2 duv = vec2(0.0);
+    if (c0.w > 0.01 && c1.w > 0.01) duv = (c1.xy / c1.w - c0.xy / c0.w) * 0.5;
+    float dl = length(duv);
+    if (dl > 0.075) duv *= 0.075 / dl;
+    vec2 ruv = gl_FragCoord.xy / uRes + duv;
+    // 远距离/弱风处轻微柔化倒影, 模拟未分辨小波的粗糙度
+    float rblur = 0.0018 + 0.0062 * smoothstep(1600.0, 9500.0, distW) + 0.0022 * (1.0 - gust);
+    vec2 bv = vec2(0.25, 1.0) * rblur;
+    vec3 rfC = texture2D(uReflTex, clamp(ruv, vec2(0.002), vec2(0.998))).rgb * 0.5
+             + texture2D(uReflTex, clamp(ruv + bv, vec2(0.002), vec2(0.998))).rgb * 0.25
+             + texture2D(uReflTex, clamp(ruv - bv, vec2(0.002), vec2(0.998))).rgb * 0.25;
+    float reflM = clamp(fres + 0.032, 0.0, 0.92);
+    col = mix(body, rfC * 0.95, reflM);
   } else {
-    col = mix(body, skyR, clamp(fres, 0.0, 1.0) * 0.86);
+    col = mix(body, skyR, clamp(fres * 0.92 + 0.04, 0.0, 0.94));
   }
-  // 太阳与天空高光
-  vec3 L = normalize(uSunDir);
+  // 太阳波光: 细碎闪点 + 柔和光带 (小波随距离衰减, 远处高光自然收束)
   float sd = max(dot(R, L), 0.0);
-  float dayK = 1.0 - uNight;
-  float farK = 1.0 - smoothstep(2500.0, 15000.0, distW);
-  col += uSunColor * (pow(sd, 420.0) * 1.9 + pow(sd, 64.0) * 0.16) * farK * dayK;
-  col += uZenith * pow(sd, 14.0) * 0.08 * farK * dayK;
+  float glitK = (1.0 - 0.62 * smoothstep(2500.0, 12000.0, distW)) * dayK;
+  col += uSunColor * (pow(sd, 900.0) * 2.4 + pow(sd, 150.0) * 0.32 + pow(sd, 22.0) * 0.06) * glitK;
+  col += uZenith * pow(sd, 14.0) * 0.06 * glitK;
+  // 月夜波光: 月光方向与天空穹顶一致 (太阳反向抬高), 在暗夜水面形成柔和银蓝光带
+  vec3 moonD = normalize(vec3(-L.x, max(0.25, -L.y * 0.8 + 0.3), -L.z));
+  float sdM = max(dot(R, moonD), 0.0);
+  float moonK = (1.0 - 0.5 * smoothstep(2500.0, 12000.0, distW)) * uNight;
+  col += vec3(0.55, 0.64, 0.82) * (pow(sdM, 320.0) * 1.1 + pow(sdM, 42.0) * 0.14) * moonK;
+  // 阵风带浪花: 仅强阵风区的波峰出现少量柔和白沫, 近景可见, 与岸线无关不引入闪烁
+  float foamF = smoothstep(0.35, 0.85, crestF) * smoothstep(0.72, 0.98, gust) * (1.0 - smoothstep(220.0, 900.0, distW));
+  col = mix(col, vec3(0.78, 0.84, 0.87), foamF * 0.16 * dayK);
   if (uIce > 0.5) {
     float crack = wNoise(wW * 0.012) * 0.6 + wNoise(wW * 0.05) * 0.4;
     col = mix(vec3(0.72, 0.82, 0.88), vec3(0.9, 0.95, 0.98), crack);
@@ -691,7 +766,7 @@ void main(){
     float csh = smoothstep(uCloudTh, uCloudTh + 0.10, cn);
     col *= 1.0 - 0.30 * csh * uCloudAmt;
   }
-  col *= 1.0 - uNight * 0.82;
+  col *= 1.0 - uNight * 0.64;
   gl_FragColor = vec4(col, waterA);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
@@ -800,6 +875,7 @@ export class World {
         uHSpan: { value: this.hmapSpan }, uIce: { value: 0 },
         uCloudOff: { value: new THREE.Vector2() }, uCloudTh: { value: 0.55 }, uCloudAmt: { value: 0 },
         uReflTex: { value: null }, uReflOn: { value: 0 }, uRes: { value: new THREE.Vector2(2, 2) },
+        uViewProj: { value: new THREE.Matrix4() },
       },
     ]);
     this.waterMat = new THREE.ShaderMaterial({
@@ -1079,8 +1155,10 @@ export class World {
     this._reflShadow.copy(sm);
     sm.multiplyMatrices(this._reflShadow, this._reflMirror);
     const prevTarget = r.getRenderTarget();
+    if (sky.uniforms) sky.uniforms.uRefl.value = 1;
     r.setRenderTarget(this.reflRT);
     r.render(this.scene, rc);
+    if (sky.uniforms) sky.uniforms.uRefl.value = 0;
 
     sm.copy(this._reflShadow);
     r.shadowMap.autoUpdate = prevAuto;
@@ -1095,6 +1173,7 @@ export class World {
     wu.uReflTex.value = this.reflRT.texture;
     wu.uReflOn.value = 1;
     wu.uRes.value.set(W, H);
+    wu.uViewProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   }
 
   /* ---------- 地形: 静态世界瓦片 ---------- */

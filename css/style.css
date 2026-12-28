@@ -501,10 +501,18 @@ body.zen #topbar, body.zen #controls, body.zen #hud, body.zen #keys {
   .hud-route span { display: none; }
   .ar-stats { grid-template-columns: 1fr 1fr; gap: 8px; }
   .arrival-card { padding: 26px 22px; }
-  .top-actions { gap: 5px; }
-  .icon-btn { padding: 0 9px; }
+  .top-actions { gap: 4px; }
+  #topbar { gap: 8px; padding: 0 10px; }
+  .icon-btn { padding: 0 8px; gap: 4px; }
   #btnFull { display: none; }
   .brand { font-size: 13px; }
   .brand span { font-size: 11px; }
-  .top-clock { font-size: 12px; padding: 3px 9px; }
+  .top-clock { font-size: 12px; padding: 3px 8px; }
+}
+@media (max-width: 380px) {
+  .top-clock span { display: none; }
+  .brand { font-size: 12px; }
+}
+@media (max-width: 340px) {
+  .brand { display: none; }
 }

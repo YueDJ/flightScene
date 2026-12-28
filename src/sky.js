@@ -14,7 +14,7 @@ varying vec3 vDir;
 uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunColor;
 uniform vec3 uSunDir; uniform vec3 uMoonDir;
 uniform float uNight; uniform float uSunEl;
-uniform vec3 uCamPos; uniform float uCloudCov; uniform float uCloudOn; uniform float uCloudT;
+uniform vec3 uCamPos; uniform float uCloudCov; uniform float uCloudOn; uniform float uCloudT; uniform float uRefl;
 float hash(vec3 p){ p = fract(p*0.3183099 + vec3(0.1,0.2,0.3)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float clHash(vec2 p){ p = fract(p*vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x*p.y); }
 float clNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -39,12 +39,12 @@ void main(){
   float glow = pow(max(sd,0.0), 6.0);
   col += uSunColor * glow * 0.15 * (1.0-uNight*0.75);
   float glow2 = pow(max(sd,0.0), 28.0);
-  col += uSunColor * glow2 * 0.18 * (1.0-uNight*0.4);
+  col += uSunColor * glow2 * 0.18 * (1.0-uNight*0.4) * mix(1.0, 0.5, uRefl);
   float halo = pow(max(sd,0.0), 150.0);
-  col += uSunColor * halo * 0.42;
-  // sun disc
+  col += uSunColor * halo * 0.42 * mix(1.0, 0.1, uRefl);
+  // sun disc: 倒影通道里压低 (水面高光由波纹法线另行计算, 避免重复叠加成大片白斑)
   float disc = smoothstep(0.99935, 0.99965, sd);
-  col += uSunColor * disc * 2.2;
+  col += uSunColor * disc * 2.2 * (1.0 - 0.96 * uRefl);
   // moon
   float md = dot(d, uMoonDir);
   float mdisc = smoothstep(0.99955, 0.99985, md);
@@ -155,7 +155,7 @@ export class Sky {
       uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() },
       uSunColor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uMoonDir: { value: new THREE.Vector3(0, -1, 0) }, uNight: { value: 0 }, uSunEl: { value: 0 },
-      uCamPos: { value: new THREE.Vector3(0, 400, 0) }, uCloudCov: { value: 0.42 }, uCloudOn: { value: 0 }, uCloudT: { value: 0 },
+      uCamPos: { value: new THREE.Vector3(0, 400, 0) }, uCloudCov: { value: 0.42 }, uCloudOn: { value: 0 }, uCloudT: { value: 0 }, uRefl: { value: 0 },
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: this.uniforms,
