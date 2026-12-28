@@ -118,7 +118,7 @@ export function spruceTexture() {
   return makeTex((g, W, H) => drawConifer(g, W, H, {
     seed: 11, tiers: 28, topY: 14, baseY: 494, maxHalf: 118, wPow: 0.82, droop: 0.30, lift: 3, gap: 0.06, needles: 13, needleLen: 13,
     trunk: '#3a2f25',
-    palette: [[152, 36, 24], [156, 33, 28], [146, 38, 26], [162, 30, 22], [149, 34, 31], [158, 36, 25]],
+    palette: [[136, 30, 27], [140, 28, 31], [130, 32, 29], [146, 26, 25], [133, 29, 34], [142, 31, 28]],
   }));
 }
 
@@ -126,7 +126,7 @@ export function larchTexture() {
   return makeTex((g, W, H) => drawConifer(g, W, H, {
     seed: 23, tiers: 24, topY: 20, baseY: 492, maxHalf: 102, wPow: 0.86, droop: 0.25, lift: 5, gap: 0.11, needles: 10, needleLen: 10,
     trunk: '#6a5a4a',
-    palette: [[86, 44, 36], [92, 40, 42], [80, 46, 34], [96, 38, 46], [88, 42, 38]],
+    palette: [[86, 42, 40], [92, 38, 46], [80, 44, 38], [96, 36, 50], [88, 40, 42]],
   }));
 }
 

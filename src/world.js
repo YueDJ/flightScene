@@ -195,7 +195,9 @@ function addTerrainDetailFlag(mat, roadU) {
           vec3 dA = texture2D(uDetail, twW * 0.0105).rgb;
           vec3 dB = texture2D(uDetail, twW * 0.0335).rgb;
           float dC = texture2D(uDetail, twW * 0.105).r;
-          float gFine = (dA.r - 0.5) * 0.30 + (dB.r - 0.5) * 0.30 + (dC - 0.5) * 0.26 * twDetN;
+          float dD = texture2D(uDetail, twW * 0.31).r;
+          float twMicro = 1.0 - smoothstep(160.0, 560.0, twDist);
+          float gFine = (dA.r - 0.5) * 0.30 + (dB.r - 0.5) * 0.30 + (dC - 0.5) * 0.26 * twDetN + (dD - 0.5) * 0.34 * twMicro;
           float gClump = (dA.g - 0.5) * 0.34 + (dB.b - 0.5) * 0.30;
           float grassN = (twNoise(twR * vec2(0.14, 0.31)) - 0.5) * 0.18 * twDetN;
           diffuseColor.rgb *= 1.0 + (gFine + gClump + grassN) * twDetF;
@@ -206,8 +208,12 @@ function addTerrainDetailFlag(mat, roadU) {
         float twFZone = smoothstep(5.0, 22.0, twH) * (1.0 - smoothstep(620.0, 880.0, twH)) * (1.0 - smoothstep(0.20, 0.34, twSlope));
         if (twFZone > 0.02) {
           float twCan = twNoise(twW*0.021)*0.6 + twNoise(twW*0.047)*0.4;
-          float twCanF = smoothstep(70.0, 420.0, twDist);
-          diffuseColor.rgb *= mix(1.0, 0.66 + 0.66*smoothstep(0.24, 0.74, twCan), twFZone * twCanF);
+          float twCanF = smoothstep(45.0, 260.0, twDist);
+          diffuseColor.rgb *= mix(1.0, 0.60 + 0.76*smoothstep(0.23, 0.75, twCan), twFZone * twCanF);
+          // 中景树冠颗粒: 让成片森林在数公里内呈现树顶团簇质感而非平滑深绿
+          float twCan2 = twNoise(twW * 0.115) * 0.5 + twNoise(twW * 0.230) * 0.5;
+          float twCan2F = smoothstep(60.0, 200.0, twDist) * (1.0 - smoothstep(1500.0, 3400.0, twDist));
+          diffuseColor.rgb *= 1.0 + (twCan2 - 0.5) * 0.36 * twFZone * twCan2F;
           float twLitter = twNoise(twW * 0.135) - 0.5;
           diffuseColor.rgb *= 1.0 + twLitter * 0.30 * (1.0 - smoothstep(20.0, 110.0, twDist)) * twFZone;
         }
@@ -239,6 +245,23 @@ function addTerrainDetailFlag(mat, roadU) {
           float sn = twNoise(twW * 0.018) * 0.6 + twNoise(twW * 0.07) * 0.4;
           vec3 snowC = mix(vec3(0.62, 0.67, 0.74), vec3(0.86, 0.89, 0.93), sn);
           diffuseColor.rgb = mix(diffuseColor.rgb, snowC, twSnowM * 0.92);
+        }
+        // 湖岸/河岸: 片元级砾石滩 + 水线湿痕 (贴合真实水位, 柔化水陆硬边)
+        if (twH > -4.5 && twH < 5.2) {
+          float twShN = twNoise(twW * 0.13) * 0.6 + twNoise(twW * 0.41) * 0.4;
+          float twShW = (twNoise(twW * 0.018 + vec2(6.3, 2.9)) - 0.5) * 2.0;
+          float twBand = 1.8 + twShW * 1.1 + (twShN - 0.5) * 1.0;
+          float twGrvM = (1.0 - smoothstep(twBand - 0.65, twBand + 1.05, twH - (twShN - 0.5) * 0.9)) * smoothstep(-3.6, -0.8, twH);
+          float twPeb = texture2D(uDetail, twW * 0.17).r * 0.55 + texture2D(uRock, twW * 0.055).r * 0.45;
+          float twPebF = twNoise(twW * 0.80) * 0.5 + twNoise(twW * 2.10) * 0.5;
+          float twNear = 1.0 - smoothstep(180.0, 760.0, twDist);
+          vec3 twGrv = mix(vec3(0.024, 0.023, 0.022), vec3(0.094, 0.088, 0.076), clamp(twPeb * 0.55 + twPebF * 0.45, 0.0, 1.0));
+          twGrv += vec3(0.042, 0.040, 0.034) * smoothstep(0.70, 0.92, twPebF) * twNear;
+          // 贴水湿石带: 水线以上约 1m 明显压暗, 水下河床压至深色湿石 (降低水陆交界对比)
+          float twWet = 1.0 - smoothstep(0.05, 1.15, twH + (twShN - 0.5) * 0.45);
+          twGrv *= mix(1.0, 0.32, twWet);
+          twGrv *= mix(1.0, 0.55, 1.0 - smoothstep(-0.1, 0.5, twH));
+          diffuseColor.rgb = mix(diffuseColor.rgb, twGrv * vShade, twGrvM * 0.95);
         }
         // 湖畔公路: 解析中心线与散布侧 alpineRoadX 一致
         float roadM = 0.0;
@@ -540,7 +563,8 @@ void main(){
   #include <fog_fragment>
 }`;
 
-/* 旗舰场景水面: 深浅水色 / 多重缓波法线 / 菲涅尔天空反射 / 太阳高光 / 岸线浪花 / 云影 */
+/* 旗舰场景水面: 低对比深浅水色 / 噪声梯度缓波法线 / 菲涅尔天空反射 / 太阳高光 / 云影
+   岸线: 平滑宽过渡 + 贴岸压暗; 不使用高频亮边/圈状浪花, 飞行中水线稳定不闪烁 */
 const WATER_HI_FRAG = `
 varying vec3 vWorld; varying vec3 vView;
 uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uSky; uniform vec3 uZenith;
@@ -552,23 +576,14 @@ float wHash(vec2 p){ p = fract(p*vec2(123.34, 345.45)); p += dot(p, p+34.345); r
 float wNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   float a=wHash(i), b=wHash(i+vec2(1.0,0.0)), c=wHash(i+vec2(0.0,1.0)), d=wHash(i+vec2(1.0,1.0));
   return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }
+vec2 wGrad(vec2 p){
+  float n0 = wNoise(p);
+  return vec2(wNoise(p + vec2(0.37, 0.0)) - n0, wNoise(p + vec2(0.0, 0.37)) - n0);
+}
 float sampleH(sampler2D tex, vec2 center, vec2 xz){
   vec2 uv = (xz - center) / uHSpan + 0.5;
   if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return -200.0;
   return texture2D(tex, uv).r;
-}
-vec2 waveGrad(vec2 p, float t, float dist){
-  vec2 g = vec2(0.0);
-  float f1 = 1.0 - smoothstep(1200.0, 9000.0, dist);
-  float f2 = 1.0 - smoothstep(400.0, 4500.0, dist);
-  float f3 = 1.0 - smoothstep(80.0, 1000.0, dist);
-  vec2 k1 = vec2(0.085, 0.035), k2 = vec2(-0.055, 0.095), k3 = vec2(0.16, -0.11), k4 = vec2(-0.23, 0.19), k5 = vec2(0.42, 0.31);
-  g += k1 * cos(dot(p, k1) + t * 0.85) * 0.040 * f1;
-  g += k2 * cos(dot(p, k2) + t * 0.70 + 1.3) * 0.050 * f1;
-  g += k3 * cos(dot(p, k3) + t * 1.15 + 2.1) * 0.045 * f2;
-  g += k4 * cos(dot(p, k4) - t * 1.35 + 0.4) * 0.040 * f2;
-  g += k5 * cos(dot(p, k5) + t * 1.9 + 4.0) * 0.028 * f3;
-  return g;
 }
 void main(){
   vec2 wW = vec2(vWorld.x + uOrigin.x, uOrigin.y - vWorld.z);
@@ -577,22 +592,36 @@ void main(){
   float distW = length(vView);
   vec3 V = normalize(vView);
   float t = uTime;
-  // 浅滩青绿 → 深水墨蓝: 窄而柔的浅水过渡带 (带噪声破碎, 避免等宽亮边)
-  float shallowT = 1.0 - smoothstep(0.0, 8.0, depth);
-  shallowT = pow(shallowT, 1.6) * (0.55 + 0.45 * wNoise(wW * 0.023 + vec2(4.1, 2.3)));
-  vec3 body = mix(uDeep, uShallow, shallowT * 0.50);
+  // 浅滩 → 深水: 宽而柔和的低对比过渡; 近岸半透明透出水下河床, 水陆交界无硬边
+  float sn = wNoise(wW * 0.017 + vec2(4.1, 2.3)) * 0.65 + wNoise(wW * 0.043 + vec2(1.7, 8.2)) * 0.35;
+  float shallowT = 1.0 - smoothstep(0.0, 22.0, depth + (sn - 0.5) * 4.0);
+  shallowT = pow(shallowT, 1.35) * (0.70 + 0.30 * sn);
+  vec3 body = mix(uDeep, uShallow, clamp(shallowT * 0.22, 0.0, 1.0));
+  // 大尺度水体明暗变化
   float wn = wNoise(wW * 0.00028 + vec2(t * 0.003, 0.0)) * 0.6 + wNoise(wW * 0.0009 + vec2(0.0, t * 0.002)) * 0.4;
-  body *= 0.86 + 0.30 * wn;
-  // 波面法线: 大尺度缓波 + 近景多尺度细碎微皱 (无规则干涉纹)
-  vec2 wg = waveGrad(wW, t, distW);
-  float dF = 1.0 - smoothstep(50.0, 520.0, distW);
-  if (dF > 0.001) {
-    vec2 q1 = wW * 0.105 + vec2(t * 0.16, t * 0.09);
-    vec2 q2 = wW * 0.36 - vec2(t * 0.21, -t * 0.13);
-    float n0 = wNoise(q1), n1 = wNoise(q2);
-    vec2 gq = vec2(wNoise(q1 + vec2(0.35, 0.0)) - n0, wNoise(q1 + vec2(0.0, 0.35)) - n0) * 0.085
-            + vec2(wNoise(q2 + vec2(0.3, 0.0)) - n1, wNoise(q2 + vec2(0.0, 0.3)) - n1) * 0.055;
-    wg += gq * dF;
+  body *= 0.88 + 0.26 * wn;
+  // 贴岸暗带: 湿岸遮蔽令水陆交界低对比自然衔接
+  float bankD = 1.0 - smoothstep(0.0, 7.0, depth);
+  body *= 1.0 - 0.30 * bankD;
+  float waterA = mix(0.34, 1.0, smoothstep(0.0, 14.0, depth + (sn - 0.5) * 5.0));
+  // 波面法线: 多尺度噪声梯度 (无规则方向条纹), 各尺度随视距衰减防闪烁
+  vec2 wg = vec2(0.0);
+  float fFar = 1.0 - smoothstep(1800.0, 8000.0, distW);
+  float fMid = 1.0 - smoothstep(350.0, 1900.0, distW);
+  float fNear = 1.0 - smoothstep(110.0, 650.0, distW);
+  if (fFar > 0.001) {
+    wg += wGrad(wW * 0.0105 + vec2(t * 0.016, t * 0.009)) * 0.100 * fFar;
+    wg += wGrad(wW * 0.029 - vec2(t * 0.024, -t * 0.014)) * 0.085 * fFar;
+  }
+  if (fMid > 0.001) {
+    wg += wGrad(wW * 0.074 + vec2(t * 0.052, t * 0.031)) * 0.068 * fMid;
+    vec2 st = wW * vec2(0.042, 0.120) + vec2(t * 0.085, 0.0);
+    vec2 st2 = wW * vec2(0.120, 0.042) - vec2(0.0, t * 0.065);
+    wg += vec2(wNoise(st) - 0.5, wNoise(st2) - 0.5) * 0.070 * fMid;
+  }
+  if (fNear > 0.001) {
+    wg += wGrad(wW * 0.195 + vec2(t * 0.13, -t * 0.08)) * 0.055 * fNear;
+    wg += wGrad(wW * 0.47 - vec2(t * 0.21, -t * 0.16)) * 0.040 * fNear;
   }
   vec3 n = normalize(vec3(-wg.x, 1.0, wg.y));
   float ndv = max(dot(n, V), 0.0);
@@ -609,19 +638,8 @@ void main(){
   float sd = max(dot(R, L), 0.0);
   float dayK = 1.0 - uNight;
   float farK = 1.0 - smoothstep(2500.0, 15000.0, distW);
-  col += uSunColor * (pow(sd, 520.0) * 2.4 + pow(sd, 60.0) * 0.22) * farK * dayK;
-  col += uZenith * pow(sd, 14.0) * 0.10 * farK * dayK;
-  // 岸线: 浅水提亮 + 圈状浪花
-  float shoreFade = 1.0 - smoothstep(3500.0, 10000.0, distW);
-  if (shoreFade > 0.001) {
-    float foamN = wNoise(wW * 0.13 + vec2(t * 0.14, -t * 0.09)) * 0.55 + wNoise(wW * 0.41 - vec2(t * 0.18, t * 0.12)) * 0.45;
-    float edgeFoam = smoothstep(0.55, 0.05, depth);
-    float lap = 0.5 + 0.5 * sin(depth * 24.0 - t * 1.1 + foamN * 6.0);
-    float foam = edgeFoam * (0.22 + 0.78 * lap * smoothstep(0.30, 0.72, foamN));
-    vec3 shallowLit = uShallow * (1.02 + 0.22 * wn) + vec3(0.018, 0.020, 0.014);
-    col = mix(col, shallowLit, clamp(shallowT * 0.26 * (1.0 - fres), 0.0, 1.0) * shoreFade);
-    col = mix(col, vec3(0.70, 0.75, 0.80) * (1.0 - uNight * 0.7), foam * 0.42 * shoreFade);
-  }
+  col += uSunColor * (pow(sd, 420.0) * 1.9 + pow(sd, 64.0) * 0.16) * farK * dayK;
+  col += uZenith * pow(sd, 14.0) * 0.08 * farK * dayK;
   if (uIce > 0.5) {
     float crack = wNoise(wW * 0.012) * 0.6 + wNoise(wW * 0.05) * 0.4;
     col = mix(vec3(0.72, 0.82, 0.88), vec3(0.9, 0.95, 0.98), crack);
@@ -634,7 +652,7 @@ void main(){
     col *= 1.0 - 0.30 * csh * uCloudAmt;
   }
   col *= 1.0 - uNight * 0.82;
-  gl_FragColor = vec4(col, 1.0);
+  gl_FragColor = vec4(col, waterA);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
   #include <fog_fragment>
@@ -657,12 +675,12 @@ const CATS = {
   car:      { cap: 2200,  shadow: 'cast' },
   lamp:     { cap: 2000,  shadow: 'none' },
   lampHead: { cap: 2000,  shadow: 'none' },
-  rock:     { cap: 6500,  shadow: 'both' },
+  rock:     { cap: 9000,  shadow: 'both' },
   hay:      { cap: 6500,  shadow: 'cast' },
   pier:     { cap: 4400,  shadow: 'none' },
-  spruce:   { cap: 42000, shadow: 'cast' },
-  larch:    { cap: 11000, shadow: 'cast' },
-  birch:    { cap: 5000,  shadow: 'cast' },
+  spruce:   { cap: 64000, shadow: 'cast' },
+  larch:    { cap: 16000, shadow: 'cast' },
+  birch:    { cap: 8000,  shadow: 'cast' },
 };
 
 export class World {
@@ -738,8 +756,7 @@ export class World {
     });
     this.waterMatHi = new THREE.ShaderMaterial({
       vertexShader: WATER_VERT, fragmentShader: WATER_HI_FRAG,
-      uniforms: this.waterUniforms, fog: true,
-      polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1,
+      uniforms: this.waterUniforms, fog: true, transparent: true,
     });
     // merge 会克隆 uniform 值，这里改回共享引用以便高度图随相机滚动
     this.waterUniforms.uHeightTex.value = this.hmapTex;
@@ -1209,8 +1226,8 @@ export class World {
     const cell = CELL;
     // 旗舰场景: 林地绘制距离按画质分级, 实例数控制在预算以内
     const q = this.quality;
-    const r = this.scDef.flagship ? (q === 'low' ? 3800 : q === 'medium' ? 4600 : 5400) : this.scatterRadius;
-    const ahead = this.scDef.flagship ? (q === 'low' ? 7000 : q === 'medium' ? 8800 : 10500) : this.scatterAhead;
+    const r = this.scDef.flagship ? (q === 'low' ? 3400 : q === 'medium' ? 4100 : 4700) : this.scatterRadius;
+    const ahead = this.scDef.flagship ? (q === 'low' ? 5600 : q === 'medium' ? 6800 : 7800) : this.scatterAhead;
     const back = this.scDef.flagship ? 1600 : this.scatterBack;
     const x0 = Math.floor((offset - r) / cell), x1 = Math.floor((offset + r) / cell);
     const z0 = Math.floor((progress - back) / cell), z1 = Math.floor((progress + ahead) / cell);

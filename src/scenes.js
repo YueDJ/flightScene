@@ -38,9 +38,9 @@ export const SCENES = [
     desc: '雪峰环抱的冰川谷，云杉林海沿湖铺展，湖畔公路串起木屋与倒影。',
     tags: ['旗舰', '雪山', '镜湖', '林海', '公路'],
     startHour: 9.2, cloud: 0.42, snow: 0, water: 'lake', startAt: 3500,
-    waterDeep: 0x0b3d47, waterShallow: 0x2f8a86, fogTint: [0.73, 0.80, 0.86], fogFar: 35000, fogNear: 1600,
+    waterDeep: 0x0a2d38, waterShallow: 0x1e5c62, fogTint: [0.73, 0.80, 0.86], fogFar: 35000, fogNear: 1600,
     skyTint: [1, 1, 1], treeMix: 0.35,
-    art: { sky: ['#5f8ec2', '#d6e4ee'], sun: '#fff3d8', far: '#8ba6bc', mid: '#3f6a58', near: '#5c8a5a', water: '#2f8a8c', accent: '#eef2f6' },
+    art: { sky: ['#5f8ec2', '#d6e4ee'], sun: '#fff3d8', far: '#8ba6bc', mid: '#3f6a58', near: '#5c8a5a', water: '#2a6b72', accent: '#eef2f6' },
   },
   {
     id: 'city', name: '阳光都市', en: 'SUNSHINE CITY',

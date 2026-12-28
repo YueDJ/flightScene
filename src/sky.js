@@ -67,19 +67,20 @@ void main(){
     vec2 wq = vec2(clFbm2(q * 1.4 + vec2(3.7, 1.9)), clFbm2(q * 1.4 + vec2(8.3, 5.2))) - 0.5;
     vec2 qq = q + wq * 0.22;
     float base = clFbm3(qq * 1.5);
-    float puff = clNoise(qq * 7.0 + vec2(1.7, 4.2)) * 0.6 + clNoise(qq * 15.0 + vec2(5.3, 2.1)) * 0.4;
-    float n = base * 0.80 + (puff - 0.5) * 0.20;
+    float puff = clNoise(qq * 6.0 + vec2(1.7, 4.2)) * 0.58 + clNoise(qq * 13.0 + vec2(5.3, 2.1)) * 0.42;
+    float n = mix(base, puff, 0.26);
     float lo = mix(0.55, 0.29, clamp(uCloudCov, 0.0, 1.0));
-    float den = smoothstep(lo, lo + 0.075, n);
+    float ero = clNoise(qq * 19.0 + vec2(9.1, 3.3));
+    float den = smoothstep(lo, lo + 0.095, n + (ero - 0.5) * 0.06);
     if (den > 0.001) {
       vec2 sXZ = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
-      vec2 q2 = qq + sXZ * 0.075;
+      vec2 q2 = qq + sXZ * 0.072;
       float base2 = clFbm3(q2 * 1.5);
-      float puff2 = clNoise(q2 * 7.0 + vec2(1.7, 4.2)) * 0.6 + clNoise(q2 * 15.0 + vec2(5.3, 2.1)) * 0.4;
-      float n2 = base2 * 0.80 + (puff2 - 0.5) * 0.20;
-      float lit = clamp(0.24 + (n - n2) * 7.5 + den * 0.42, 0.0, 1.0);
+      float puff2 = clNoise(q2 * 6.0 + vec2(1.7, 4.2)) * 0.58 + clNoise(q2 * 13.0 + vec2(5.3, 2.1)) * 0.42;
+      float n2 = mix(base2, puff2, 0.26);
+      float lit = clamp(0.18 + (n - n2) * 7.2 + den * 0.44, 0.0, 1.0);
       vec3 litC = mix(uSunColor, vec3(1.0), 0.5) * 1.12;
-      vec3 shadeC = mix(uHorizon, uZenith, 0.42) * 0.66;
+      vec3 shadeC = mix(uHorizon, uZenith, 0.42) * 0.62;
       vec3 clCol = mix(shadeC, litC, lit);
       clCol += uSunColor * pow(max(dot(d, uSunDir), 0.0), 10.0) * 0.26 * den;
       clCol *= 1.0 - uNight * 0.86;
@@ -217,7 +218,7 @@ export class Sky {
     const hz = c => lerp(c, zl, 0.6) + 0.3;
     this.hemi.color.setRGB(lerp(0.06, hz(p.zen[0]), 1 - this.night), lerp(0.08, hz(p.zen[1]), 1 - this.night), lerp(0.14, hz(p.zen[2]), 1 - this.night), THREE.SRGBColorSpace);
     this.hemi.groundColor.setRGB(lerp(0.02, 0.2, 1 - this.night), lerp(0.025, 0.2, 1 - this.night), lerp(0.04, 0.16, 1 - this.night), THREE.SRGBColorSpace);
-    this.hemi.intensity = lerp(0.34, 1.05, 1 - this.night) + warm * 0.25;
+    this.hemi.intensity = lerp(0.34, 0.92, 1 - this.night) + warm * 0.25;
 
     const fogTint = scDef?.fogTint || p.fog;
     const fogC = [
