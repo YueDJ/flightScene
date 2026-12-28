@@ -417,14 +417,16 @@ export class Aircraft {
 
     /* tail-mounted camera */
     this.mount = new THREE.Object3D();
-    this.mount.position.set(0, 4.5, 6.3);
+    this.mount.position.set(0, 8.5, 22.0);
     this.group.add(this.mount);
-    const fairing = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 2.16, 8), dark);
-    fairing.position.set(0, 3.1, 4.8);
-    fairing.rotation.x = 0.983;
+    const fairing = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.06, 12.0, 8), dark);
+    fairing.position.set(0, 4.25, 8.65);
+    fairing.rotation.x = 1.094;
+    this.fairing = fairing;
     this.group.add(fairing);
-    this.camera = new THREE.PerspectiveCamera(66, 16 / 9, 0.3, 70000);
-    this.mount.add(this.camera);
+    // 近裁剪面取 8m: 0.3m 会让千米外深度精度不足, 导致水面/远地形 z-fighting 闪烁
+    // 相机独立挂在场景根上 (由 main.js 每帧按机身位置 + 稳定姿态摆放), 不继承机体滚转/颠簸
+    this.camera = new THREE.PerspectiveCamera(66, 16 / 9, 8, 52000);
     this.viewPitch = 22;
     this.baseFov = 66;
 
@@ -461,7 +463,12 @@ export class Aircraft {
     // narrow viewports cannot widen past 88 deg vFOV: pull the tail camera back
     // instead so the full wingspan stays in frame on portrait screens
     const k = Math.min(2, Math.max(1, 0.95 / Math.max(aspect, 0.3)));
-    this.mount.position.set(0, 4.5 * k, 6.3 * k);
+    this.mount.position.set(0, 8.5 * k, 22.0 * k);
+    const fy = 8.5 * k, fz = 22.0 * k;
+    const len = Math.hypot(fy - 1.5, fz - 3.32);
+    this.fairing.scale.y = len / 12;
+    this.fairing.position.set(0, (1.5 + fy) / 2, (3.32 + fz) / 2);
+    this.fairing.rotation.x = Math.atan2(fz - 3.32, fy - 1.5);
   }
 
   update(dt, rpmFactor, night = 0) {

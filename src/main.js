@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { clamp, lerp, smoothstep, noise1 } from './noise.js';
-import { CITIES, cityById, buildRoute, biomeAt, BIOMES, sunInfo, sunWorldDir, nearestCity, fmtDuration, fmtClock } from './routes.js';
+import { clamp, lerp, noise1 } from './noise.js';
+import { SCENES, sceneById, terrainHeight, zoneLabel, cityInfo, sunDirFromHour, fmtDuration, fmtClock } from './scenes.js';
 import { Sky } from './sky.js';
 import { World } from './world.js';
 import { Aircraft, LIVERIES } from './aircraft.js';
@@ -8,6 +8,10 @@ import { Ambience } from './audio.js';
 import { PostFX } from './post.js';
 
 const $ = id => document.getElementById(id);
+const CRUISE_SPEED = 40; // m/s ≈ 144 km/h · 舒缓巡航
+const DEFAULT_SEEDS = { alpine: 10541, city: 1013, snow: 2027, forest: 3041, ocean: 4057, plains: 5077, hills: 6091 };
+const START_PROGRESS = 3600;
+const startAtOf = sc => (sc && sc.startAt != null ? sc.startAt : START_PROGRESS);
 
 /* ---------------- renderer ---------------- */
 const canvas = $('scene');
@@ -15,11 +19,10 @@ let renderer;
 try {
   renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true, powerPreference: 'high-performance' });
 } catch (e) {
-  $('boot').textContent = '当前浏览器不支持 WebGL，无法启动飞行。';
+  $('boot').innerHTML = '<div class="boot-note">当前浏览器不支持 WebGL，无法启动飞行。</div>';
   throw e;
 }
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-// tonemapping happens once, in the post composite (scene renders linear HDR into a float target)
 renderer.toneMapping = THREE.NoToneMapping;
 renderer.setClearColor(0x0a1420);
 renderer.shadowMap.enabled = true;
@@ -30,18 +33,18 @@ const sky = new Sky(scene);
 const world = new World(scene, renderer);
 const aircraft = new Aircraft();
 scene.add(aircraft.group);
+scene.add(aircraft.camera);
 const ambience = new Ambience();
 const post = new PostFX(renderer);
-let exposure = 1.05, bloom = 0.5;
+let exposure = 1.0, bloom = 0.32;
 
-/* sky-based environment reflections for the airframe paint & glass */
 const pmrem = new THREE.PMREMGenerator(renderer);
 const envScene = new THREE.Scene();
 envScene.add(new THREE.Mesh(sky.dome.geometry, sky.dome.material));
 let envRT = null, envBucket = -999, envLast = -10;
 function updateEnv(elDeg, realT) {
-  const bucket = Math.round(elDeg / 4);
-  if (bucket === envBucket || realT - envLast < 1.5) return;
+  const bucket = Math.round(elDeg / 15);
+  if (bucket === envBucket || realT - envLast < 8) return;
   envBucket = bucket; envLast = realT;
   const rt = pmrem.fromScene(envScene, 0, 1, 100000);
   if (envRT) envRT.dispose();
@@ -51,31 +54,33 @@ function updateEnv(elDeg, realT) {
 
 /* ---------------- state ---------------- */
 const S = {
-  mode: 'preflight',            // preflight | flying | paused | arrived
-  route: null,
-  progress: 0, offset: 0, alt: 2000,
-  bank: 0, speed: 61,
+  mode: 'preflight',
+  sceneId: 'alpine', sc: null,
+  seeds: { ...DEFAULT_SEEDS },
+  progress: 0, offset: 0, alt: 560,
+  heading: 0, bank: 0, pitchF: 0, throttle: 0.84, speed: CRUISE_SPEED,
   introT: 0, flightSec: 0,
-  timeScale: 20,
-  cruiseAlt: 2000,
-  cloudDensity: 0.55,
-  turbulence: 0.3,
-  pitch: 22, fov: 66,
-  timeMode: 'real', manualHour: 10,
+  durationSec: 1800,
+  daySpeed: 10,
+  startHour: 10.5, solarH: 10.5,
+  cruiseAlt: 560,
+  cloudDensity: 0.42,
+  turbulence: 0.10,
+  pitch: 11, fov: 60,
   quality: 'high',
-  realWorld: true,
   livery: LIVERIES[0],
   hudOn: true,
-  input: { a: false, d: false, w: false, s: false },
-  sunEl: 20, solarH: 12,
+  input: { a: false, d: false, w: false, s: false, thrUp: false, thrDn: false },
+  sunEl: 20,
   elapsed: 0,
 };
-const CRUISE_SPEED = 61; // m/s ≈ 220 km/h
 const camWorld = new THREE.Vector3();
 const shadowFocus = new THREE.Vector3();
+let camPitch = -11 * Math.PI / 180, camYaw = 0, camRoll = 0;
+let camBobY = 0; // 云台式相机: 机体颠簸只保留很小比例并做阻尼, 避免整幅画面跟着抖
 const drag = { on: false, x0: 0, y0: 0, dx: 0, dy: 0 };
 
-/* ---------------- pixel ratio / resize ---------------- */
+/* ---------------- quality / resize ---------------- */
 function applyQuality() {
   const cap = S.quality === 'low' ? 1 : S.quality === 'medium' ? 1.5 : 2;
   const pr = Math.min(window.devicePixelRatio || 1, cap);
@@ -92,199 +97,345 @@ window.addEventListener('resize', () => {
   aircraft.applyAspect(window.innerWidth / window.innerHeight);
 });
 
-/* ---------------- route ribbon ---------------- */
-const RIBBON_COLORS = {
-  urban: '#6b7684', farm: '#7a8f3c', plains: '#5f8a44', forest: '#2f6b3a',
-  hills: '#6f7d4a', mountains: '#8a7f72', tundra: '#b9c4c9', desert: '#c9a86a',
-  coast: '#4f9a8f', ocean: '#1d5f8a',
+/* ---------------- 场景卡片 SVG ---------------- */
+function sceneArt(sc) {
+  const a = sc.art;
+  const gid = `sky-${sc.id}`;
+  let body = '';
+  const sun = `<circle cx="122" cy="20" r="9" fill="${a.sun}" opacity="0.95"/>`;
+  const far = `<path d="M0 52 L26 34 L48 50 L74 30 L102 52 L128 38 L160 54 L160 90 L0 90 Z" fill="${a.far}"/>`;
+  if (sc.id === 'alpine') {
+    body = `<path d="M0 56 L20 32 L36 48 L60 12 L82 46 L106 20 L128 46 L144 30 L160 52 L160 90 L0 90 Z" fill="${a.far}"/>
+      <g fill="${a.accent}">
+        <path d="M60 12 L71 31 L65 29 L61 35 L56 28 L50 32 Z"/>
+        <path d="M106 20 L116 37 L111 35 L107 41 L102 33 L96 37 Z"/>
+        <path d="M20 32 L28 44 L24 42 L20 46 L16 40 L12 43 Z"/>
+        <path d="M144 30 L151 41 L147 39 L144 43 L140 38 L136 41 Z"/>
+      </g>
+      <path d="M0 62 Q34 50 66 60 T118 54 T160 60 L160 90 L0 90 Z" fill="${a.mid}"/>
+      <rect x="0" y="64" width="160" height="26" fill="${a.water}"/>
+      <path d="M0 68 Q34 56 66 65 T118 60 T160 65 L160 68 Q118 63 66 68 T0 71 Z" fill="${a.near}"/>
+      <g stroke="#ffffff" stroke-opacity="0.28" stroke-width="1">
+        <line x1="26" y1="73" x2="88" y2="73"/><line x1="52" y1="79" x2="128" y2="79"/><line x1="16" y1="85" x2="70" y2="85"/>
+      </g>
+      <path d="M0 71 Q34 59 66 68 T118 63 T160 68" stroke="${a.sun}" stroke-width="1.2" fill="none" opacity="0.75"/>
+      <g fill="${a.mid}">
+        <path d="M10 71 L14 58 L18 71 Z"/><path d="M22 69 L26 54 L30 69 Z"/><path d="M36 69 L41 52 L46 69 Z"/><path d="M52 70 L56 57 L60 70 Z"/>
+        <path d="M96 67 L101 50 L106 67 Z"/><path d="M112 66 L116 54 L120 66 Z"/><path d="M128 67 L133 51 L138 67 Z"/><path d="M146 68 L150 56 L154 68 Z"/>
+      </g>
+      <g fill="#f2efe6"><rect x="70" y="60" width="7" height="5"/><rect x="80" y="62" width="6" height="4"/></g>
+      <g fill="#8a4a34"><path d="M69 60 L73.5 56 L78 60 Z"/><path d="M79 62 L83 59 L87 62 Z"/></g>`;
+  } else if (sc.id === 'city') {
+    body = `${far}
+      <rect x="0" y="60" width="160" height="30" fill="${a.near}"/>
+      <path d="M0 78 Q40 72 80 78 T160 76 L160 90 L0 90 Z" fill="${a.water}"/>
+      <g fill="${a.accent}">
+        <rect x="18" y="40" width="12" height="26"/><rect x="34" y="30" width="10" height="36"/>
+        <rect x="58" y="44" width="14" height="22"/><rect x="96" y="36" width="11" height="30"/>
+        <rect x="112" y="46" width="13" height="20"/><rect x="132" y="40" width="9" height="26"/>
+      </g>
+      <g fill="#7d94a8"><rect x="46" y="24" width="9" height="42"/><rect x="76" y="32" width="12" height="34"/><rect x="122" y="28" width="8" height="38"/></g>
+      <g fill="#5aa838"><circle cx="14" cy="64" r="4"/><circle cx="54" cy="66" r="4"/><circle cx="92" cy="65" r="4"/><circle cx="148" cy="64" r="4"/></g>`;
+  } else if (sc.id === 'snow') {
+    body = `<path d="M0 56 L30 22 L52 48 L82 16 L112 50 L138 30 L160 56 L160 90 L0 90 Z" fill="${a.far}"/>
+      <path d="M30 22 L40 36 L24 36 Z M82 16 L94 34 L70 34 Z M138 30 L148 42 L128 42 Z" fill="#ffffff"/>
+      <rect x="0" y="62" width="160" height="28" fill="${a.near}"/>
+      <path d="M0 80 Q50 74 100 80 T160 78 L160 90 L0 90 Z" fill="${a.water}"/>
+      <g fill="${a.accent}">
+        <path d="M20 70 L25 54 L30 70 Z"/><path d="M44 72 L49 56 L54 72 Z"/><path d="M104 70 L109 52 L114 70 Z"/><path d="M130 72 L135 58 L140 72 Z"/>
+      </g>
+      <g fill="#ffffff"><path d="M22 62 L25 54 L28 62 Z"/><path d="M46 64 L49 56 L52 64 Z"/><path d="M106 61 L109 52 L112 61 Z"/><path d="M132 65 L135 58 L138 65 Z"/></g>`;
+  } else if (sc.id === 'forest') {
+    body = `${far}
+      <rect x="0" y="56" width="160" height="34" fill="${a.near}"/>
+      <path d="M0 82 Q30 76 60 82 T120 80 T160 84 L160 90 L0 90 Z" fill="${a.water}"/>
+      <g fill="${a.mid}">
+        <circle cx="12" cy="58" r="8"/><circle cx="30" cy="54" r="9"/><circle cx="50" cy="58" r="8"/><circle cx="70" cy="53" r="9"/>
+        <circle cx="90" cy="58" r="8"/><circle cx="110" cy="54" r="9"/><circle cx="130" cy="58" r="8"/><circle cx="150" cy="55" r="9"/>
+      </g>
+      <g fill="${a.accent}" opacity="0.85">
+        <circle cx="22" cy="66" r="7"/><circle cx="42" cy="68" r="7"/><circle cx="62" cy="66" r="7"/><circle cx="82" cy="68" r="7"/>
+        <circle cx="102" cy="66" r="7"/><circle cx="122" cy="68" r="7"/><circle cx="142" cy="66" r="7"/>
+      </g>`;
+  } else if (sc.id === 'ocean') {
+    body = `<rect x="0" y="44" width="160" height="46" fill="${a.water}"/>
+      <path d="M0 44 L160 44 L160 52 Q80 48 0 52 Z" fill="${a.far}" opacity="0.5"/>
+      <ellipse cx="46" cy="66" rx="26" ry="9" fill="${a.near}"/>
+      <ellipse cx="46" cy="63" rx="18" ry="6" fill="${a.mid}"/>
+      <ellipse cx="118" cy="76" rx="20" ry="7" fill="${a.near}"/>
+      <ellipse cx="118" cy="73" rx="13" ry="5" fill="${a.mid}"/>
+      <g fill="#2d7a3a"><circle cx="40" cy="60" r="4"/><circle cx="52" cy="59" r="4"/><circle cx="114" cy="70" r="3"/><circle cx="123" cy="70" r="3"/></g>
+      <path d="M0 86 Q40 82 80 86 T160 84" stroke="#ffffff" stroke-width="1.4" fill="none" opacity="0.5"/>`;
+  } else if (sc.id === 'plains') {
+    body = `<rect x="0" y="50" width="160" height="40" fill="${a.near}"/>
+      <g opacity="0.9">
+        <rect x="0" y="52" width="40" height="12" fill="${a.mid}"/><rect x="44" y="52" width="52" height="12" fill="${a.accent}"/>
+        <rect x="100" y="52" width="60" height="12" fill="${a.mid}"/><rect x="0" y="68" width="60" height="14" fill="${a.accent}"/>
+        <rect x="64" y="68" width="48" height="14" fill="${a.near}"/><rect x="116" y="68" width="44" height="14" fill="${a.mid}"/>
+      </g>
+      <path d="M0 84 Q60 80 120 86 T160 84 L160 90 L0 90 Z" fill="${a.water}"/>
+      <g stroke="#f4f4f0" stroke-width="2"><line x1="86" y1="50" x2="86" y2="28"/></g>
+      <g stroke="#f4f4f0" stroke-width="2.4" stroke-linecap="round">
+        <line x1="86" y1="28" x2="86" y2="16"/><line x1="86" y1="28" x2="96" y2="34"/><line x1="86" y1="28" x2="76" y2="34"/>
+      </g>`;
+  } else {
+    body = `<circle cx="80" cy="40" r="13" fill="${a.sun}" opacity="0.9"/>
+      <path d="M0 58 Q30 40 60 56 T120 52 T160 58 L160 90 L0 90 Z" fill="${a.far}"/>
+      <path d="M0 68 Q40 52 80 66 T160 64 L160 90 L0 90 Z" fill="${a.mid}"/>
+      <path d="M0 80 Q50 68 100 78 T160 76 L160 90 L0 90 Z" fill="${a.near}"/>
+      <ellipse cx="112" cy="80" rx="24" ry="6" fill="${a.water}"/>
+      <g fill="#3d7a2c"><circle cx="24" cy="72" r="4"/><circle cx="48" cy="76" r="4"/><circle cx="70" cy="72" r="4"/></g>`;
+  }
+  return `<svg viewBox="0 0 160 90" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid slice">
+    <defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="${a.sky[0]}"/><stop offset="1" stop-color="${a.sky[1]}"/>
+    </linearGradient></defs>
+    <rect width="160" height="90" fill="url(#${gid})"/>${sun}${body}</svg>`;
+}
+
+/* ---------------- 场景加载 ---------------- */
+function loadScene(id, keepProgress = false) {
+  const base = sceneById(id);
+  S.sceneId = id;
+  S.sc = { ...base, seed: S.seeds[id] ?? DEFAULT_SEEDS[id] ?? 1234 };
+  world.setScene(S.sc);
+  S.cloudDensity = S.sc.cloud;
+  world.setCloudDensity(S.cloudDensity);
+  $('cloudSlider').value = Math.round(S.cloudDensity * 100);
+  $('cloudOut').textContent = `${Math.round(S.cloudDensity * 100)}%`;
+  if (!keepProgress) {
+    S.progress = startAtOf(S.sc); S.offset = 0;
+    S.heading = 0; S.bank = 0; S.pitchF = 0; S.throttle = 0.86;
+    const g0 = world.groundAhead(S.progress, 0, 1600);
+    // 起飞点已在巡航高度附近: 开飞后自动爬升一小段即可到达巡航高度
+    S.alt = Math.max(g0 + 200, S.cruiseAlt - 150);
+    S.introT = 0; S.flightSec = 0; S.speed = 90;
+    S.solarH = S.startHour;
+    camYaw = 0; camRoll = 0; camPitch = -S.pitch * Math.PI / 180;
+  }
+  $('topScene').textContent = S.sc.name;
+  $('hudScene').textContent = S.sc.name;
+  $('hudSceneEn').textContent = S.sc.en;
+  $('sceneSelect').value = id;
+  document.querySelectorAll('.scene-card').forEach(c => c.classList.toggle('on', c.dataset.scene === id));
+  buildRibbon();
+  updateSummary();
+}
+
+/* ---------------- 航程丝带 ---------------- */
+const ZONE_TICKS = {
+  alpine: ['云杉林海', '镜湖之畔', '雪峰峡谷', '湖畔公路', '镜湖上游'],
+  snow: ['雪原谷地', '针叶林带', '峰脊雪线', '冰河谷地'],
+  forest: ['林间空地', '河流蜿蜒', '密林深处', '晨光林缘'],
+  ocean: ['沙滩环岛', '深海蓝洞', '珊瑚浅滩', '孤岛群'],
+  plains: ['麦田拼布', '风车田埂', '河渠灌区', '金色麦浪'],
+  hills: ['草丘谷地', '湖泊晚霞', '高地草甸', '暮色山脊'],
 };
-let routeSamples = [];
 function buildRibbon() {
-  const r = S.route;
-  routeSamples = [];
-  const stops = [];
-  for (let i = 0; i <= 48; i++) {
-    const f = i / 48;
-    const p = r.pointAt(f * r.distance);
-    routeSamples.push({ f, lat: p.lat, lon: p.lon });
-    const { dominant } = biomeAt(r, f);
-    stops.push(`${RIBBON_COLORS[dominant]} ${(f * 100).toFixed(1)}%`);
-  }
-  $('ribbon').style.background = `linear-gradient(to right, ${stops.join(',')})`;
-  $('ribbonFill').style.background = `linear-gradient(to right, ${stops.join(',')})`;
-  // nearby-city ticks
+  const sc = S.sc;
+  const total = S.durationSec > 0 ? S.durationSec * CRUISE_SPEED : 73200;
+  const a = sc.art;
+  const grad = `linear-gradient(90deg, ${a.water}, ${a.mid} 35%, ${a.near} 70%, ${a.accent})`;
+  $('ribbonFill').style.background = grad;
   const ticks = [];
-  for (const c of CITIES) {
-    if (c.id === r.dep.id || c.id === r.arr.id) continue;
-    let best = Infinity, bestF = 0;
-    for (const s of routeSamples) {
-      const d = Math.hypot((c.lat - s.lat) * 111, (c.lon - s.lon) * 111 * Math.cos(s.lat * Math.PI / 180));
-      if (d < best) { best = d; bestF = s.f; }
+  if (sc.id === 'city') {
+    for (let k = -1; k < 12; k++) {
+      const cz = 7000 + k * 18000;
+      if (cz > 1500 && cz < total - 1500) ticks.push({ f: cz / total, label: '市中心' });
+      const mid = cz + 9000;
+      if (mid > 1500 && mid < total - 1500 && ticks.length < 7) ticks.push({ f: mid / total, label: '乡野' });
     }
-    if (best < 240 && bestF > 0.05 && bestF < 0.95) ticks.push({ c, f: bestF, d: best });
+  } else {
+    (ZONE_TICKS[sc.id] || []).forEach((label, i) => ticks.push({ f: 0.16 + i * 0.22, label }));
   }
-  ticks.sort((a, b) => a.f - b.f);
+  ticks.sort((x, y) => x.f - y.f);
   const chosen = [];
   for (const t of ticks) {
-    if (chosen.every(o => Math.abs(o.f - t.f) > 0.07)) chosen.push(t);
-    if (chosen.length >= 5) break;
+    if (chosen.every(o => Math.abs(o.f - t.f) > 0.09)) chosen.push(t);
+    if (chosen.length >= 6) break;
   }
   $('ribbonTicks').innerHTML = chosen.map(t =>
-    `<span class="tick" style="left:${(t.f * 100).toFixed(1)}%">${t.c.name}</span>`).join('');
-  $('ribbonDep').textContent = r.dep.name;
-  $('ribbonArr').textContent = r.arr.name;
+    `<span class="tick" style="left:${(t.f * 100).toFixed(1)}%">${t.label}</span>`).join('');
 }
 
-/* ---------------- flight lifecycle ---------------- */
-function loadRoute(depId, arrId) {
-  S.route = buildRoute(depId, arrId);
-  world.setRoute(S.route);
-  buildRibbon();
-}
-
-function startFlight(depId, arrId) {
-  loadRoute(depId, arrId);
+/* ---------------- 飞行生命周期 ---------------- */
+function startFlight() {
+  loadScene(S.sceneId, false);
   S.mode = 'flying';
-  S.progress = 0; S.offset = 0; S.alt = 260; S.bank = 0;
-  S.introT = 0; S.flightSec = 0; S.speed = 38;
+  S.solarH = S.startHour;
+  S.speed = 31; S.throttle = 0.86; S.pitchF = 0.07;
+  camYaw = 0; camRoll = 0;
   $('preflight').classList.add('hidden');
   $('arrival').classList.add('hidden');
   $('topbar').classList.remove('hidden');
   $('controls').classList.remove('hidden');
   $('hud').classList.toggle('hidden', !S.hudOn);
   $('keys').classList.remove('hidden');
-  $('topDep').textContent = S.route.dep.name;
-  $('topArr').textContent = S.route.arr.name;
-  $('hudDepCode').textContent = S.route.dep.id;
-  $('hudArrCode').textContent = S.route.arr.id;
-  $('hudDepName').textContent = S.route.dep.name;
-  $('hudArrName').textContent = S.route.arr.name;
   ambience.start();
   ambience.resume();
   syncPauseBtn();
-  toast(`航线已载入 · ${S.route.dep.name} → ${S.route.arr.name} · ${Math.round(S.route.distance / 1000)} km`);
+  const dur = S.durationSec > 0 ? fmtDuration(S.durationSec) : '不限时';
+  toast(`起飞 · ${S.sc.name} · ${dur} · ${fmtClock(S.startHour)} 太阳时`);
   savePrefs();
 }
 
 function enterPreflight() {
   S.mode = 'preflight';
+  S.progress = startAtOf(S.sc); S.offset = 0;
+  S.heading = 0; S.bank = 0; S.pitchF = 0; S.speed = 90;
   $('arrival').classList.add('hidden');
   $('preflight').classList.remove('hidden');
   $('topbar').classList.add('hidden');
   $('controls').classList.add('hidden');
   $('hud').classList.add('hidden');
   $('keys').classList.add('hidden');
-  updateStats();
+  updateSummary();
 }
 
 function arrive() {
   S.mode = 'arrived';
-  const r = S.route;
-  $('arCity').textContent = r.arr.name;
-  $('arRoute').textContent = `${r.dep.name} → ${r.arr.name} · ${r.dep.id} — ${r.arr.id}`;
-  $('arDist').textContent = Math.round(r.distance / 1000).toLocaleString();
+  $('arTitle').textContent = '飞行完成';
+  $('arScene').textContent = `${S.sc.name} · ${S.sc.en}`;
   $('arTime').textContent = fmtDuration(S.flightSec);
-  const sun = sunInfo(new Date(), r.arr.lat, r.arr.lon, S.timeMode === 'manual' ? S.manualHour : null);
-  $('arClock').textContent = fmtClock(sun.solarH);
+  $('arDist').textContent = `${Math.round(S.progress / 1000).toLocaleString()} km`;
+  $('arSpeed').textContent = `${Math.round(S.progress / Math.max(1, S.flightSec) * 3.6)} km/h`;
+  $('arClock').textContent = fmtClock(S.solarH);
   $('arrival').classList.remove('hidden');
+  savePrefs();
 }
 
-/* ---------------- simulation ---------------- */
+/* ---------------- 模拟 ---------------- */
 function phaseInfo() {
-  const remain = S.route.distance - S.progress;
-  if (S.introT < 18) return { name: '爬升', cls: 'climb', remain };
-  const descDist = Math.max(9000, CRUISE_SPEED * 100);
-  if (remain < descDist) return { name: '下降', cls: 'descend', remain, desc: remain / descDist };
-  return { name: '巡航', cls: '', remain };
+  if (S.durationSec <= 0) return { name: '巡航', cls: '', desc: 1 };
+  const remain = S.durationSec - S.flightSec;
+  if (S.introT < 20) return { name: '爬升', cls: 'climb', desc: 1 };
+  if (remain < 60 && S.durationSec > 150) return { name: '下降', cls: 'descend', desc: clamp(remain / 60, 0, 1) };
+  return { name: '巡航', cls: '', desc: 1 };
 }
 
 function stepSim(dt) {
-  const r = S.route;
-  const simDt = dt * S.timeScale;
   S.elapsed += dt;
+  S.solarH = (S.solarH + dt * S.daySpeed / 3600) % 24;
 
   if (S.mode === 'preflight') {
-    S.speed = CRUISE_SPEED;
-    S.progress += CRUISE_SPEED * 20 * dt;
-    if (S.progress > r.distance * 0.92) S.progress = r.distance * 0.18;
-    S.alt = S.cruiseAlt;
-    S.offset = Math.sin(S.elapsed * 0.05) * 900;
-    S.bank = Math.cos(S.elapsed * 0.05) * 0.05;
+    S.progress += 90 * dt;
+    if (S.progress > 64000) S.progress = startAtOf(S.sc);
+    // 预览巡航: 沿航线柔和蛇形, 姿态与航迹一致; 高度随地形抬升并做阻尼, 避免雪山场景钻山或高度跳变
+    const pt = S.elapsed;
+    S.offset = Math.sin(pt * 0.04) * 520;
+    const vx = Math.cos(pt * 0.04) * 520 * 0.04;
+    S.heading = -Math.asin(clamp(vx / 90, -0.5, 0.5));
+    S.bank = S.heading * 0.6;
+    const targetAlt = Math.max(S.cruiseAlt, world.groundAhead(S.progress, S.offset, 1600) + 220);
+    S.alt += (targetAlt - S.alt) * (1 - Math.exp(-dt * 1.3));
+    S.pitchF = clamp((targetAlt - S.alt) * 0.003, -0.10, 0.10);
+    S.speed += (90 - S.speed) * (1 - Math.exp(-dt * 2));
   } else if (S.mode === 'flying') {
     S.introT += dt;
+    S.flightSec += dt;
     const ph = phaseInfo();
-    // speed
-    const targetSpeed = S.introT < 18 ? lerp(38, CRUISE_SPEED, smoothstep(0, 16, S.introT))
-      : ph.name === '下降' ? lerp(46, CRUISE_SPEED, ph.desc) : CRUISE_SPEED;
-    S.speed += (targetSpeed - S.speed) * (1 - Math.exp(-dt * 0.7));
-    S.progress += S.speed * simDt;
-    S.flightSec += simDt;
-    // lateral control
     const inp = S.input;
-    let targetBank = 0;
+
+    // ---- 驾驶杆输入: A/D 滚转(副翼), W/S 俯仰(升降舵), Shift/E 加油门, Q 收油门, 拖拽 = 虚拟驾驶杆 ----
+    let rollIn = 0, pitchIn = 0;
+    if (inp.a && !inp.d) rollIn += 1;
+    if (inp.d && !inp.a) rollIn -= 1;
+    if (inp.w) pitchIn += 1;
+    if (inp.s) pitchIn -= 1;
     if (drag.on) {
-      const target = clamp(drag.dx * 12, -7000, 7000);
-      S.offset += (target - S.offset) * (1 - Math.exp(-dt * 2.2));
-      targetBank = clamp((target - S.offset) * 0.0004, -0.45, 0.45);
+      rollIn = clamp(rollIn - drag.dx * 0.006, -1, 1);
+      pitchIn = clamp(pitchIn - drag.dy * 0.005, -1, 1);
     }
-    else if (inp.a && !inp.d) targetBank = 0.45;
-    else if (inp.d && !inp.a) targetBank = -0.45;
-    else targetBank = clamp(S.offset * 0.00016, -0.34, 0.34); // auto return
-    S.bank += (targetBank - S.bank) * (1 - Math.exp(-dt * 2.4));
-    S.offset += -Math.sin(S.bank) * S.speed * 0.55 * simDt;
-    if (!inp.a && !inp.d && !drag.on) S.offset *= Math.exp(-simDt * 0.09);
-    S.offset = clamp(S.offset, -7000, 7000);
-    // altitude
-    if (inp.w) S.cruiseAlt = clamp(S.cruiseAlt + 220 * dt, 900, 3200);
-    if (inp.s) S.cruiseAlt = clamp(S.cruiseAlt - 220 * dt, 900, 3200);
-    if (inp.w || inp.s) { $('altSlider').value = S.cruiseAlt; $('altOut').textContent = `${Math.round(S.cruiseAlt)} m`; savePrefs(); }
-    let targetAlt = S.cruiseAlt;
-    if (S.introT < 18) targetAlt = lerp(260, S.cruiseAlt, smoothstep(2, 17, S.introT));
-    else if (ph.name === '下降') targetAlt = lerp(280, S.cruiseAlt, ph.desc);
-    if (drag.on) targetAlt = clamp(S.cruiseAlt - drag.dy * 3, 900, 3200);
+    if (inp.thrUp) S.throttle = clamp(S.throttle + 0.36 * dt, 0, 1);
+    if (inp.thrDn) S.throttle = clamp(S.throttle - 0.36 * dt, 0, 1);
+
+    // ---- 滚转: 带惯性的副翼操纵; 松杆后自动改平并沿飞行指引柔和回线 ----
+    const MAX_BANK = 0.62; // ≈ 35.5°, 40m/s 时协调转弯角速度约 10°/s
+    if (rollIn !== 0) {
+      S.bank = clamp(S.bank + rollIn * 1.35 * dt, -MAX_BANK, MAX_BANK);
+    } else {
+      const hT = -clamp(S.offset / 2800, -1, 1) * 0.42;
+      const assist = clamp((hT - S.heading) * 1.15, -0.42, 0.42);
+      S.bank += (assist - S.bank) * (1 - Math.exp(-dt * 1.8));
+    }
+
+    // ---- 协调转弯: ω = g·tan(φ) / V ----
+    const V = Math.max(16, S.speed);
+    S.heading += 9.81 * Math.tan(S.bank) / V * dt;
+
+    // ---- 俯仰: 升降舵 + 自动配平(松杆时按巡航/下降高度引导) ----
+    const MAX_PITCH = 0.30; // ≈ 17°
     const ground = world.groundAhead(S.progress, S.offset, 900);
-    targetAlt = Math.max(targetAlt, ground + 320);
-    const altCap = world.realMode && world.real.ready ? 5200 : 3400;
-    targetAlt = Math.min(targetAlt, Math.max(altCap, ground + 380));
-    S.alt += (targetAlt - S.alt) * (1 - Math.exp(-dt * 0.55));
-    if (S.progress >= r.distance) { S.progress = r.distance; arrive(); }
+    let pitchTarget;
+    if (pitchIn !== 0) {
+      pitchTarget = pitchIn * MAX_PITCH;
+    } else if (ph.name === '下降') {
+      const holdAlt = Math.max(300, ground + 240);
+      pitchTarget = clamp((holdAlt - S.alt) * 0.0028, -0.12, 0.10);
+    } else if (S.introT < 22 && ph.name === '爬升') {
+      pitchTarget = clamp((S.cruiseAlt - S.alt) * 0.004, -0.10, 0.17);
+    } else {
+      pitchTarget = clamp((S.cruiseAlt - S.alt) * 0.0022, -0.12, 0.12);
+    }
+    // 失速 / 地形 / 升限保护
+    if (S.speed < 21) pitchTarget = Math.min(pitchTarget, 0.02);
+    if (S.alt < ground + 170) pitchTarget = Math.max(pitchTarget, 0.17);
+    if (S.alt > 2520) pitchTarget = Math.min(pitchTarget, -0.05);
+    pitchTarget = clamp(pitchTarget, -MAX_PITCH, MAX_PITCH);
+    S.pitchF += clamp(pitchTarget - S.pitchF, -0.6 * dt, 0.6 * dt);
+
+    // ---- 速度: 推力 - 阻力 - 重力分量 (爬升掉速 / 俯冲增速) ----
+    const sink = (1 - Math.cos(S.bank)) * 3.0; // 大坡度升力损失带来的额外下降
+    const vEq = 14 + S.throttle * 35;           // 平飞平衡速度 14..49 m/s
+    S.speed += ((vEq - S.speed) * 0.55 - 9.81 * Math.sin(S.pitchF) * 0.75) * dt;
+    S.speed = clamp(S.speed, 16, 56);
+
+    // ---- 航迹积分 ----
+    S.progress += S.speed * Math.cos(S.heading) * dt;
+    S.offset += -S.speed * Math.sin(S.heading) * dt;
+    if (Math.abs(S.offset) > 9500) { S.offset = clamp(S.offset, -9500, 9500); S.heading *= 0.97; }
+    S.alt += (S.speed * Math.sin(S.pitchF) - sink) * dt;
+    S.alt = clamp(S.alt, ground + 110, 2650);
+
+    if (S.durationSec > 0 && S.flightSec >= S.durationSec) arrive();
   }
 
-  // attitude + turbulence
   const turb = S.turbulence;
   const t = S.elapsed;
-  const rollT = (noise1(t * 0.33, 11) - 0.5) * 0.07 * turb;
-  const pitchT = (noise1(t * 0.27, 23) - 0.5) * 0.05 * turb;
-  const yawT = (noise1(t * 0.21, 37) - 0.5) * 0.04 * turb;
-  const altJ = (noise1(t * 0.4, 51) - 0.5) * 10 * turb;
-  const climbPitch = S.mode === 'flying' ? clamp((phaseInfo().name === '爬升' ? 0.09 : 0) + (S.input.w ? 0.06 : 0) - (S.input.s ? 0.06 : 0), -0.12, 0.14) : 0;
+  const rollT = (noise1(t * 0.19, 11) - 0.5) * 0.045 * turb;
+  const pitchT = (noise1(t * 0.15, 23) - 0.5) * 0.032 * turb;
+  const yawT = (noise1(t * 0.12, 37) - 0.5) * 0.028 * turb;
+  const altJ = (noise1(t * 0.22, 51) - 0.5) * 7 * turb;
   aircraft.group.position.set(S.offset, S.alt + altJ, 0);
-  aircraft.group.rotation.set(pitchT + climbPitch, S.bank * 0.35 + yawT, S.bank + rollT);
-  aircraft.update(dt, S.speed / CRUISE_SPEED, sky.night);
+  aircraft.group.rotation.set(S.pitchF + pitchT, S.heading + yawT, S.bank + rollT);
+  aircraft.update(dt, clamp(S.speed / CRUISE_SPEED, 0.35, 1.4), sky.night);
 
-  // sun & sky
-  const p = r.pointAt(S.progress);
-  const bearing = r.bearingAt(S.progress);
-  const sun = sunInfo(new Date(), p.lat, p.lon, S.timeMode === 'manual' ? S.manualHour : null);
-  const dir = sunWorldDir(sun, bearing);
-  S.sunEl = sun.el * 180 / Math.PI;
-  S.solarH = sun.solarH;
-  aircraft.camera.getWorldPosition(camWorld);
+  // 追尾相机: 位置由机尾挂点决定, 朝向以阻尼跟随航向/俯仰/滚转; 地平线只轻微倾斜 → 有真实感又不晕
+  aircraft.group.updateMatrixWorld(true);
+  aircraft.mount.getWorldPosition(camWorld);
+  const kP = 1 - Math.exp(-dt * 2.4), kR = 1 - Math.exp(-dt * 2.1);
+  camPitch += ((-S.pitch * Math.PI / 180) + S.pitchF * 0.35 + pitchT * 0.2 - camPitch) * kP;
+  camYaw += (S.heading + yawT * 0.18 - camYaw) * kR;
+  camRoll += (S.bank * 0.22 + rollT * 0.15 - camRoll) * kR;
+  camBobY += (altJ * 0.2 - camBobY) * (1 - Math.exp(-dt * 1.8));
+  aircraft.camera.position.set(camWorld.x, camWorld.y - altJ + camBobY, camWorld.z);
+  aircraft.camera.rotation.set(camPitch, camYaw, camRoll);
+
+  const dir = sunDirFromHour(S.solarH);
+  S.sunEl = Math.asin(clamp(dir[1], -1, 1)) * 180 / Math.PI;
   shadowFocus.set(S.offset, world.groundAhead(S.progress, S.offset, 0), -250);
-  const palette = sky.update(dir, S.sunEl, camWorld, shadowFocus);
+  const palette = sky.update(dir, S.sunEl, camWorld, shadowFocus, S.sc, S.cloudDensity, S.elapsed);
   updateEnv(S.sunEl, S.elapsed);
-  exposure = 1.05 + sky.night * 0.18;
-  bloom = lerp(0.5, 0.95, sky.night);
+  exposure = 1.0 + sky.night * 0.15;
+  bloom = lerp(0.32, 0.6, sky.night);
 
   world.update({
-    progress: S.progress, offset: S.offset, alt: S.alt,
-    timeScale: S.mode === 'preflight' ? 20 : S.timeScale,
+    progress: S.progress, offset: S.offset,
     dt, realT: t, night: sky.night, palette, sunDir: dir,
     camPos: camWorld, sunEl: S.sunEl,
   });
-  world.cloudDensity = S.cloudDensity;
 
-  ambience.setFlight(S.speed / CRUISE_SPEED, S.alt / 3200);
+  ambience.setFlight(clamp(S.speed / CRUISE_SPEED, 0.4, 1.5), S.alt / 2400);
 }
 
 /* ---------------- HUD ---------------- */
@@ -293,43 +444,37 @@ function updateHUD(dt) {
   hudTimer += dt;
   if (hudTimer < 0.25) return;
   hudTimer = 0;
-  const r = S.route;
-  if (!r) return;
-  const f = clamp(S.progress / r.distance, 0, 1);
-  const remain = r.distance - S.progress;
+  if (!S.sc) return;
+  const timed = S.durationSec > 0;
+  const total = timed ? S.durationSec * CRUISE_SPEED : 73200;
+  const f = timed ? clamp(S.flightSec / S.durationSec, 0, 1) : (S.progress % total) / total;
   const ph = S.mode === 'flying' || S.mode === 'paused' ? phaseInfo() : { name: '巡航', cls: '' };
   const badge = $('phaseBadge');
   badge.textContent = S.mode === 'arrived' ? '已抵达' : ph.name;
   badge.className = 'phase-badge ' + (S.mode === 'arrived' ? '' : ph.cls);
   $('ribbon').style.setProperty('--p', `${(f * 100).toFixed(2)}%`);
   $('ribbonPlane').style.left = `${(f * 100).toFixed(2)}%`;
-  $('hudProgress').textContent = `${(f * 100).toFixed(1)}%`;
-  $('hudRemain').textContent = `${Math.max(0, Math.round(remain / 1000)).toLocaleString()} km`;
-  $('hudEta').textContent = S.mode === 'arrived' ? '已抵达' : fmtDuration(remain / CRUISE_SPEED);
+  $('hudProgress').textContent = timed ? `${(f * 100).toFixed(1)}%` : `${Math.round(S.progress / 1000)} km`;
+  $('hudEta').textContent = S.mode === 'arrived' ? '已抵达' : timed ? `剩余 ${fmtDuration(S.durationSec - S.flightSec)}` : '不限时巡航';
   $('hudAlt').textContent = `${Math.round(S.alt)} m`;
   $('hudSpeed').textContent = `${Math.round(S.speed * 3.6)} km/h`;
+  $('hudDist').textContent = `${Math.round(S.progress / 1000).toLocaleString()} km`;
+  $('hudRemain').textContent = timed ? `${Math.max(0, Math.round((S.durationSec - S.flightSec) * CRUISE_SPEED / 1000)).toLocaleString()} km` : '—';
+  $('hudElapsed').textContent = fmtDuration(S.flightSec);
   const clock = fmtClock(S.solarH);
   const icon = S.sunEl > -1 ? '☀' : '☾';
   $('hudClock').textContent = `${icon} ${clock}`;
   $('topTime').textContent = clock;
   $('topTimeIcon').textContent = icon;
-  // position line
-  const p = r.pointAt(S.progress);
-  const near = nearestCity(p.lat, p.lon);
-  const { dominant } = biomeAt(r, f);
-  const latS = `${Math.abs(p.lat).toFixed(1)}°${p.lat >= 0 ? 'N' : 'S'}`;
-  const lonS = `${Math.abs(p.lon).toFixed(1)}°${p.lon >= 0 ? 'E' : 'W'}`;
-  let pos;
-  if (near.km < 130) pos = `正飞越 <b>${near.city.name}</b> 附近 · ${latS} ${lonS}`;
-  else if (world.realMode && world.real.ready) pos = `真实世界上空 · ${latS} ${lonS}`;
-  else if (dominant === 'ocean') pos = `公海上空 · ${latS} ${lonS}`;
-  else pos = `${BIOMES[dominant].label}地带 · ${latS} ${lonS}`;
-  if (Math.abs(S.offset) > 400) pos += ` · 偏航 ${(Math.abs(S.offset) / 1000).toFixed(1)} km，松开按键/拖拽自动回线`;
+  const gh = terrainHeight(S.sc, S.offset, S.progress);
+  const zone = zoneLabel(S.sc, S.offset, S.progress, gh);
+  $('topZone').textContent = zone;
+  let pos = `正飞越 <b>${zone}</b> · ${S.sc.name}`;
+  if (Math.abs(S.offset) > 400) pos += ` · 偏航 ${(Math.abs(S.offset) / 1000).toFixed(1)} km，松开自动回线`;
   $('hudPos').innerHTML = pos;
-  syncWorldUI();
 }
 
-/* ---------------- main loop ---------------- */
+/* ---------------- 主循环 ---------------- */
 let last = performance.now();
 let booted = false;
 function tick(dt) {
@@ -342,6 +487,7 @@ function frame(now) {
   requestAnimationFrame(frame);
   const dt = Math.min((now - last) / 1000, 0.05);
   last = now;
+  if (renderer.domElement.width === 0) applyQuality();
   tick(dt);
   if (!booted) {
     booted = true;
@@ -350,64 +496,97 @@ function frame(now) {
   }
 }
 
-/* ---------------- UI: preflight ---------------- */
-function fillCitySelect(sel, defaultId) {
-  const groups = {};
-  for (const c of CITIES) (groups[c.group] ??= []).push(c);
-  sel.innerHTML = Object.entries(groups).map(([g, cs]) =>
-    `<optgroup label="${g}">${cs.map(c => `<option value="${c.id}">${c.name} · ${c.en}</option>`).join('')}</optgroup>`).join('');
-  sel.value = defaultId;
+/* ---------------- UI: 场景卡片 ---------------- */
+const grid = $('sceneGrid');
+for (const sc of SCENES) {
+  const card = document.createElement('button');
+  card.className = 'scene-card';
+  card.dataset.scene = sc.id;
+  card.innerHTML = `${sceneArt(sc)}
+    <div class="card-body">
+      <div class="card-name"><b>${sc.name}</b><span>${sc.en}</span></div>
+      <div class="card-tags">${sc.tags.map(t => `<i>${t}</i>`).join('')}</div>
+      <p class="card-desc">${sc.desc}</p>
+    </div>`;
+  card.addEventListener('click', () => {
+    S.startHour = sc.startHour;
+    $('pfHourSlider').value = sc.startHour;
+    $('pfHourNote').textContent = `太阳时 ${fmtClock(sc.startHour)}`;
+    syncHourPresets();
+    loadScene(sc.id, false);
+    S.progress = startAtOf(S.sc);
+    savePrefs();
+  });
+  grid.appendChild(card);
 }
-fillCitySelect($('depSelect'), 'PEK');
-fillCitySelect($('arrSelect'), 'SHA');
-
-function civilClock(tz, date = new Date()) {
-  const h = (date.getUTCHours() + tz + 24) % 24;
-  const m = date.getUTCMinutes();
-  return `${h.toString().padStart(2, '0')}:${m.toString().padStart(2, '0')}`;
-}
-function updateStats() {
-  const dep = cityById($('depSelect').value), arr = cityById($('arrSelect').value);
-  if (dep.id === arr.id) {
-    $('arrSelect').value = dep.id === 'SHA' ? 'PEK' : 'SHA';
-    return updateStats();
-  }
-  const r = buildRoute(dep.id, arr.id);
-  const km = Math.round(r.distance / 1000);
-  $('stDist').textContent = km.toLocaleString();
-  $('stTime').textContent = fmtDuration(r.distance / CRUISE_SPEED);
-  const tzDiff = arr.tz - dep.tz;
-  $('stTz').textContent = tzDiff === 0 ? '同一时区' : `${tzDiff > 0 ? '+' : ''}${tzDiff} 小时`;
-  $('stDepNow').textContent = `${civilClock(dep.tz)} ${dep.name}`;
-  const arrMs = Date.now() + (r.distance / CRUISE_SPEED) * 1000;
-  const arrDate = new Date(arrMs);
-  const dayShift = Math.floor((arrMs + arr.tz * 3600000) / 86400000) - Math.floor((Date.now() + dep.tz * 3600000) / 86400000);
-  $('stArrTime').textContent = `${civilClock(arr.tz, arrDate)} ${arr.name}${dayShift > 0 ? ` (+${dayShift} 天)` : dayShift < 0 ? ` (${dayShift} 天)` : ''}`;
-  // live preview route
-  if (S.mode === 'preflight') {
-    const keepFrac = S.route ? clamp(S.progress / S.route.distance, 0.15, 0.85) : 0.35;
-    loadRoute(dep.id, arr.id);
-    S.progress = S.route.distance * keepFrac;
-  }
-}
-$('depSelect').addEventListener('change', updateStats);
-$('arrSelect').addEventListener('change', updateStats);
-$('btnSwap').addEventListener('click', () => {
-  const a = $('depSelect').value;
-  $('depSelect').value = $('arrSelect').value;
-  $('arrSelect').value = a;
-  updateStats();
+const sceneSel = $('sceneSelect');
+sceneSel.innerHTML = SCENES.map(s => `<option value="${s.id}">${s.name} · ${s.en}</option>`).join('');
+sceneSel.addEventListener('change', () => {
+  loadScene(sceneSel.value, true);
+  toast(`已切换场景 · ${S.sc.name}`);
+  savePrefs();
 });
-$('btnRandom').addEventListener('click', () => {
-  const a = CITIES[Math.floor(Math.random() * CITIES.length)];
-  let b = a;
-  while (b.id === a.id) b = CITIES[Math.floor(Math.random() * CITIES.length)];
-  $('depSelect').value = a.id; $('arrSelect').value = b.id;
-  updateStats();
-});
-$('btnTakeoff').addEventListener('click', () => startFlight($('depSelect').value, $('arrSelect').value));
 
-// livery swatches
+/* ---------------- UI: 计划面板 ---------------- */
+function updateSummary() {
+  if (!S.sc) return;
+  $('sumScene').textContent = S.sc.name;
+  $('sumDur').textContent = S.durationSec > 0 ? fmtDuration(S.durationSec) : '不限时';
+  $('sumDist').textContent = S.durationSec > 0 ? `${Math.round(S.durationSec * CRUISE_SPEED / 1000).toLocaleString()} km` : '无限';
+  $('sumHour').textContent = fmtClock(S.startHour);
+}
+function setDuration(v) {
+  S.durationSec = v;
+  $('durChips').querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.dur === v));
+  updateSummary();
+  buildRibbon();
+  savePrefs();
+}
+$('durChips').querySelectorAll('button').forEach(b => b.addEventListener('click', () => setDuration(+b.dataset.dur)));
+
+function syncHourPresets() {
+  $('hourPresets').querySelectorAll('button').forEach(b =>
+    b.classList.toggle('on', Math.abs(+b.dataset.hour - S.startHour) < 0.3));
+}
+function setStartHour(v) {
+  S.startHour = ((v % 24) + 24) % 24;
+  $('pfHourSlider').value = S.startHour;
+  $('pfHourNote').textContent = `太阳时 ${fmtClock(S.startHour)}`;
+  $('hourSlider').value = S.startHour;
+  $('hourOut').textContent = fmtClock(S.startHour);
+  if (S.mode === 'preflight') S.solarH = S.startHour;
+  syncHourPresets();
+  updateSummary();
+  savePrefs();
+}
+$('pfHourSlider').addEventListener('input', () => setStartHour(+$('pfHourSlider').value));
+$('hourPresets').querySelectorAll('button').forEach(b => b.addEventListener('click', () => setStartHour(+b.dataset.hour)));
+$('hourSlider').addEventListener('input', () => {
+  S.solarH = +$('hourSlider').value % 24;
+  $('hourOut').textContent = fmtClock(S.solarH);
+  savePrefs();
+});
+
+function setDaySpeed(v) {
+  S.daySpeed = v;
+  for (const wrap of [$('dayChips'), $('pfDayChips')])
+    wrap.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.day === v));
+  $('dayNote').textContent = v === 1 ? '1× · 昼夜与现实同步' : `${v}× · 1 秒 ≈ ${v} 秒昼夜`;
+  savePrefs();
+}
+for (const wrap of [$('dayChips'), $('pfDayChips')])
+  wrap.querySelectorAll('button').forEach(b => b.addEventListener('click', () => setDaySpeed(+b.dataset.day)));
+
+$('btnTakeoff').addEventListener('click', startFlight);
+$('btnSeed').addEventListener('click', () => {
+  S.seeds[S.sceneId] = 1 + Math.floor(Math.random() * 99998);
+  loadScene(S.sceneId, S.mode !== 'preflight');
+  if (S.mode === 'preflight') S.progress = startAtOf(S.sc);
+  toast(`已更换地形种子 · ${S.sc.name} #${S.seeds[S.sceneId]}`);
+  savePrefs();
+});
+
+// 涂装
 const swWrap = $('liverySwatches');
 LIVERIES.forEach((l, i) => {
   const b = document.createElement('button');
@@ -423,97 +602,31 @@ LIVERIES.forEach((l, i) => {
   swWrap.appendChild(b);
 });
 
-/* ---------------- UI: scales ---------------- */
-function setTimeScale(v) {
-  S.timeScale = v;
-  for (const wrap of [$('scaleChips'), $('pfScaleChips')])
-    wrap.querySelectorAll('button').forEach(b => b.classList.toggle('on', +b.dataset.scale === v));
-  $('scaleNote').textContent = v === 1 ? '真实时间 · 与实际航时一致' : `${v}× · 1 秒 ≈ ${v} 秒航程`;
-  savePrefs();
-}
-for (const wrap of [$('scaleChips'), $('pfScaleChips')])
-  wrap.querySelectorAll('button').forEach(b => b.addEventListener('click', () => setTimeScale(+b.dataset.scale)));
-
-/* ---------------- UI: control panel ---------------- */
+/* ---------------- UI: 控制台 ---------------- */
 function bindSlider(id, outId, fmt, apply) {
   const el = $(id);
   el.addEventListener('input', () => { apply(+el.value); $(outId).textContent = fmt(+el.value); savePrefs(); });
 }
 bindSlider('altSlider', 'altOut', v => `${v} m`, v => S.cruiseAlt = v);
-bindSlider('cloudSlider', 'cloudOut', v => `${v}%`, v => S.cloudDensity = v / 100);
+bindSlider('cloudSlider', 'cloudOut', v => `${v}%`, v => { S.cloudDensity = v / 100; world.setCloudDensity(S.cloudDensity); });
+bindSlider('turbSlider', 'turbOut', v => `${v}%`, v => S.turbulence = v / 100);
 bindSlider('pitchSlider', 'pitchOut', v => `${v}°`, v => { S.pitch = v; aircraft.setView(S.pitch, S.fov, window.innerWidth / window.innerHeight); });
 bindSlider('fovSlider', 'fovOut', v => `${v}°`, v => { S.fov = v; aircraft.setView(S.pitch, S.fov, window.innerWidth / window.innerHeight); });
-bindSlider('turbSlider', 'turbOut', v => `${v}%`, v => S.turbulence = v / 100);
 bindSlider('volSlider', 'volOut', v => `${v}%`, v => ambience.setVolume(v / 100));
-$('hourSlider').addEventListener('input', () => {
-  S.manualHour = +$('hourSlider').value % 24;
-  $('hourNote').textContent = `手动太阳时 ${fmtClock(S.manualHour)} · 拖动改变昼夜`;
-  savePrefs();
-});
-$('timeModeChips').querySelectorAll('button').forEach(b => b.addEventListener('click', () => {
-  S.timeMode = b.dataset.mode;
-  $('timeModeChips').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
-  const manual = S.timeMode === 'manual';
-  $('hourSlider').classList.toggle('dim', !manual);
-  $('hourSlider').classList.toggle('live', manual);
-  $('hourNote').textContent = manual ? `手动太阳时 ${fmtClock(S.manualHour)} · 拖动改变昼夜` : '跟随真实世界时钟与经度';
-  savePrefs();
-}));
 $('qualitySelect').addEventListener('change', () => { S.quality = $('qualitySelect').value; applyQuality(); savePrefs(); });
-
-/* ---------------- UI: world data source ---------------- */
-let worldNoteCache = '';
-function syncWorldUI() {
-  $('worldChips').querySelectorAll('button').forEach(b => b.classList.toggle('on', (b.dataset.world === 'real') === S.realWorld));
-  const note = S.realWorld
-    ? (world.realMode
-      ? (world.real.ready ? 'Esri 卫星影像 · AWS 真实高程 · OSM 3D 城市' : '正在载入真实地图数据…')
-      : '网络波动 · 程序化兜底 · 自动重试中')
-    : '程序化地形 · 无需网络';
-  if (note !== worldNoteCache) { worldNoteCache = note; $('worldNote').textContent = note; }
-  $('attribution').classList.toggle('hidden', !S.realWorld);
-  $('stWorld').textContent = S.realWorld ? '卫星影像 + 真实高程 + 3D 城市' : '程序化生成';
-}
-let realFailTries = 0, realRetryTimer = 0;
-function setRealWorld(on, silent = false) {
-  S.realWorld = on;
-  realFailTries = 0;
-  clearTimeout(realRetryTimer);
-  world.setRealMode(on);
-  syncWorldUI();
-  if (!silent) toast(on ? '已启用真实卫星世界 · 数据来自 Esri / AWS / OpenStreetMap' : '已切换程序化世界 · 离线可用');
-  savePrefs();
-}
-$('worldChips').querySelectorAll('button').forEach(b => b.addEventListener('click', () => setRealWorld(b.dataset.world === 'real')));
-world.onRealFail = () => {
-  if (!world.realMode) return;
-  world.setRealMode(false);
-  syncWorldUI();
-  if (realFailTries < 3) {
-    realFailTries++;
-    toast('真实地图数据暂不可用 · 程序化兜底 · 12 秒后自动重试');
-    clearTimeout(realRetryTimer);
-    realRetryTimer = setTimeout(() => {
-      if (S.realWorld) { world.setRealMode(true); syncWorldUI(); }
-    }, 12000);
-  } else {
-    toast('真实地图数据不可用 · 已用程序化世界兜底 · 可随时点顶部芯片重试');
-  }
-};
 $('hudToggle').addEventListener('change', () => {
   S.hudOn = $('hudToggle').checked;
   $('hud').classList.toggle('hidden', !S.hudOn || S.mode === 'preflight');
   savePrefs();
 });
 $('btnReset').addEventListener('click', () => {
-  const defs = { altSlider: 2000, cloudSlider: 55, pitchSlider: 22, fovSlider: 66, turbSlider: 30, volSlider: 70 };
+  const defs = { altSlider: 560, cloudSlider: Math.round(S.sc.cloud * 100), turbSlider: 10, pitchSlider: 11, fovSlider: 60, volSlider: 70 };
   for (const [id, v] of Object.entries(defs)) { $(id).value = v; $(id).dispatchEvent(new Event('input')); }
-  setTimeScale(20);
+  setDaySpeed(10);
   toast('参数已重置');
-  savePrefs();
 });
 
-/* ---------------- UI: top bar ---------------- */
+/* ---------------- UI: 顶栏 ---------------- */
 function syncSoundBtn() {
   $('soundIcon').textContent = ambience.muted ? '🔇' : '🔊';
   $('soundLabel').textContent = ambience.muted ? '已静音' : '声音开';
@@ -536,30 +649,34 @@ $('btnShot').addEventListener('click', screenshot);
 function screenshot() {
   post.render(scene, aircraft.camera, exposure, bloom, S.elapsed);
   const a = document.createElement('a');
-  const r = S.route;
-  a.download = `tailwind-${r ? r.dep.id + '-' + r.arr.id : 'flight'}-${Date.now()}.png`;
+  a.download = `tailwind-${S.sceneId}-${Date.now()}.png`;
   a.href = renderer.domElement.toDataURL('image/png');
   a.click();
   toast('已保存当前画面 📷');
 }
 
-/* ---------------- arrival actions ---------------- */
-$('btnReturn').addEventListener('click', () => startFlight(S.route.arr.id, S.route.dep.id));
-$('btnNewRoute').addEventListener('click', () => {
-  const a = CITIES[Math.floor(Math.random() * CITIES.length)];
-  let b = a; while (b.id === a.id) b = CITIES[Math.floor(Math.random() * CITIES.length)];
-  startFlight(a.id, b.id);
+/* ---------------- 抵达动作 ---------------- */
+$('btnAgain').addEventListener('click', startFlight);
+$('btnContinue').addEventListener('click', () => {
+  S.durationSec = 0;
+  setDuration(0);
+  S.mode = 'flying';
+  $('arrival').classList.add('hidden');
+  syncPauseBtn();
+  toast('已切换为不限时巡航 · 随时可换场景');
 });
-$('btnReplan2').addEventListener('click', enterPreflight);
+$('btnNewScene').addEventListener('click', enterPreflight);
 
-/* ---------------- keyboard ---------------- */
+/* ---------------- 键盘 ---------------- */
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
   const k = e.key.toLowerCase();
-  if (k === 'a') S.input.a = true;
-  if (k === 'd') S.input.d = true;
-  if (k === 'w') { S.input.w = true; e.preventDefault(); }
-  if (k === 's') { S.input.s = true; e.preventDefault(); }
+  if (k === 'a' || k === 'arrowleft') S.input.a = true;
+  if (k === 'd' || k === 'arrowright') S.input.d = true;
+  if (k === 'w' || k === 'arrowup') { S.input.w = true; e.preventDefault(); }
+  if (k === 's' || k === 'arrowdown') { S.input.s = true; e.preventDefault(); }
+  if (k === 'shift' || k === 'e') S.input.thrUp = true;
+  if (k === 'q') S.input.thrDn = true;
   if (k === ' ') { e.preventDefault(); if (S.mode === 'flying' || S.mode === 'paused') togglePause(); }
   if (k === 'm') { ambience.setMuted(!ambience.muted); syncSoundBtn(); savePrefs(); }
   if (k === 'h') setZen(!zen);
@@ -567,30 +684,31 @@ window.addEventListener('keydown', e => {
 });
 window.addEventListener('keyup', e => {
   const k = e.key.toLowerCase();
-  if (k === 'a') S.input.a = false;
-  if (k === 'd') S.input.d = false;
-  if (k === 'w') S.input.w = false;
-  if (k === 's') S.input.s = false;
+  if (k === 'a' || k === 'arrowleft') S.input.a = false;
+  if (k === 'd' || k === 'arrowright') S.input.d = false;
+  if (k === 'w' || k === 'arrowup') S.input.w = false;
+  if (k === 's' || k === 'arrowdown') S.input.s = false;
+  if (k === 'shift' || k === 'e') S.input.thrUp = false;
+  if (k === 'q') S.input.thrDn = false;
 });
-window.addEventListener('blur', () => { S.input.a = S.input.d = S.input.w = S.input.s = false; });
+window.addEventListener('blur', () => { const i = S.input; i.a = i.d = i.w = i.s = i.thrUp = i.thrDn = false; });
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) ambience.pause();
   else if (S.mode === 'flying') ambience.resume();
 });
 
-/* ---------------- persistence ---------------- */
-const PREF_KEY = 'tailwind-prefs-v1';
+/* ---------------- 偏好 ---------------- */
+const PREF_KEY = 'tailwind-prefs-v4';
 let saveT = null;
 function savePrefs() {
   clearTimeout(saveT);
   saveT = setTimeout(() => {
     try {
       localStorage.setItem(PREF_KEY, JSON.stringify({
-        alt: S.cruiseAlt, cloud: S.cloudDensity, turb: S.turbulence, pitch: S.pitch, fov: S.fov,
-        vol: ambience.volume, muted: ambience.muted, scale: S.timeScale, quality: S.quality,
-        hud: S.hudOn, timeMode: S.timeMode, hour: S.manualHour, livery: S.livery.id,
-        real: S.realWorld,
-        dep: $('depSelect').value, arr: $('arrSelect').value,
+        alt: S.cruiseAlt, turb: S.turbulence, pitch: S.pitch, fov: S.fov,
+        vol: ambience.volume, muted: ambience.muted, day: S.daySpeed, quality: S.quality,
+        hud: S.hudOn, livery: S.livery.id, scene: S.sceneId, dur: S.durationSec,
+        hour: S.startHour, seeds: S.seeds,
       }));
     } catch (e) { /* storage unavailable */ }
   }, 400);
@@ -600,51 +718,48 @@ function loadPrefs() {
   let p = null;
   try { p = JSON.parse(localStorage.getItem(PREF_KEY) || 'null'); } catch (e) { return; }
   if (!p) return;
-  S.cruiseAlt = clamp(p.alt ?? 2000, 900, 3200);
-  S.cloudDensity = clamp(p.cloud ?? 0.55, 0, 1);
-  S.turbulence = clamp(p.turb ?? 0.3, 0, 1);
-  S.pitch = clamp(p.pitch ?? 22, 5, 30);
-  S.fov = clamp(p.fov ?? 66, 50, 85);
-  S.timeScale = [1, 5, 20, 60, 300].includes(p.scale) ? p.scale : 20;
+  S.cruiseAlt = clamp(p.alt ?? 560, 350, 2400);
+  S.turbulence = clamp(p.turb ?? 0.10, 0, 1);
+  S.pitch = clamp(p.pitch ?? 11, 5, 30);
+  S.fov = clamp(p.fov ?? 60, 50, 85);
+  S.daySpeed = [1, 10, 30, 120].includes(p.day) ? p.day : 10;
   S.quality = ['low', 'medium', 'high'].includes(p.quality) ? p.quality : 'high';
   S.hudOn = p.hud !== false;
-  S.timeMode = p.timeMode === 'manual' ? 'manual' : 'real';
-  S.manualHour = clamp(p.hour ?? 10, 0, 24);
-  S.realWorld = p.real !== false;
+  S.durationSec = [0, 900, 1800, 3600, 7200].includes(p.dur) ? p.dur : 1800;
+  S.startHour = clamp(p.hour ?? 10.5, 0, 24);
+  if (sceneById(p.scene)) S.sceneId = p.scene;
+  if (p.seeds) for (const k of Object.keys(DEFAULT_SEEDS)) if (Number.isFinite(p.seeds[k])) S.seeds[k] = p.seeds[k];
   const liv = LIVERIES.find(l => l.id === p.livery);
   if (liv) S.livery = liv;
   ambience.volume = clamp(p.vol ?? 0.7, 0, 1);
   ambience.muted = !!p.muted;
-  if (cityById(p.dep)) $('depSelect').value = p.dep;
-  if (cityById(p.arr)) $('arrSelect').value = p.arr;
 }
 function syncControls() {
   setSlider('altSlider', 'altOut', v => `${v} m`, S.cruiseAlt);
-  setSlider('cloudSlider', 'cloudOut', v => `${v}%`, Math.round(S.cloudDensity * 100));
+  setSlider('turbSlider', 'turbOut', v => `${v}%`, Math.round(S.turbulence * 100));
   setSlider('pitchSlider', 'pitchOut', v => `${v}°`, S.pitch);
   setSlider('fovSlider', 'fovOut', v => `${v}°`, S.fov);
-  setSlider('turbSlider', 'turbOut', v => `${v}%`, Math.round(S.turbulence * 100));
   setSlider('volSlider', 'volOut', v => `${v}%`, Math.round(ambience.volume * 100));
-  $('hourSlider').value = S.manualHour;
+  $('hourSlider').value = S.solarH;
+  $('hourOut').textContent = fmtClock(S.solarH);
   $('qualitySelect').value = S.quality;
   $('hudToggle').checked = S.hudOn;
-  setTimeScale(S.timeScale);
-  $('timeModeChips').querySelectorAll('button').forEach(x => x.classList.toggle('on', x.dataset.mode === S.timeMode));
-  const manual = S.timeMode === 'manual';
-  $('hourSlider').classList.toggle('dim', !manual);
-  $('hourSlider').classList.toggle('live', manual);
-  $('hourNote').textContent = manual ? `手动太阳时 ${fmtClock(S.manualHour)} · 拖动改变昼夜` : '跟随真实世界时钟与经度';
+  setDaySpeed(S.daySpeed);
+  setDuration(S.durationSec);
+  $('pfHourSlider').value = S.startHour;
+  $('pfHourNote').textContent = `太阳时 ${fmtClock(S.startHour)}`;
+  syncHourPresets();
   swWrap.querySelectorAll('.swatch').forEach((s, i) => s.classList.toggle('on', LIVERIES[i] === S.livery));
-  syncWorldUI();
 }
 
-/* ---------------- zen mode / fullscreen ---------------- */
+/* ---------------- 纯净 / 全屏 ---------------- */
 let zen = false;
 function setZen(on) {
   zen = on;
   document.body.classList.toggle('zen', on);
   $('btnZen').classList.toggle('on', on);
   $('zenLabel').textContent = on ? '退出纯净' : '纯净';
+  $('zenHint').classList.toggle('hidden', !on);
 }
 $('btnZen').addEventListener('click', () => setZen(!zen));
 $('zenHint').addEventListener('click', () => setZen(false));
@@ -657,7 +772,7 @@ document.addEventListener('fullscreenchange', () => {
   $('fullLabel').textContent = document.fullscreenElement ? '退出全屏' : '全屏';
 });
 
-/* ---------------- pointer deviation (mouse / touch) ---------------- */
+/* ---------------- 拖拽偏航 ---------------- */
 canvas.addEventListener('pointerdown', e => {
   if (S.mode !== 'flying' || e.button !== 0) return;
   drag.on = true; drag.x0 = e.clientX; drag.y0 = e.clientY; drag.dx = 0; drag.dy = 0;
@@ -682,21 +797,22 @@ function toast(msg) {
   toastTimer = setTimeout(() => t.classList.remove('show'), 2600);
 }
 
-/* ---------------- world clock ---------------- */
+/* ---------------- 世界时钟 ---------------- */
 setInterval(() => {
-  $('pfLive').textContent = `世界时钟 ${civilClock(8)} UTC+8 · ${new Date().toLocaleDateString('zh-CN')}`;
+  const d = new Date();
+  const hh = d.getHours().toString().padStart(2, '0'), mm = d.getMinutes().toString().padStart(2, '0');
+  $('pfLive').textContent = `本地 ${hh}:${mm} · ${d.toLocaleDateString('zh-CN')}`;
 }, 1000);
 
 /* ---------------- boot ---------------- */
-window.__tw = { S, renderer, scene, aircraft, world, sky, ambience, post, stepSim, tick, startFlight, enterPreflight, arrive, togglePause, screenshot, loadRoute, setZen, setRealWorld };
+window.__tw = { S, renderer, scene, aircraft, world, sky, ambience, post, stepSim, tick, startFlight, enterPreflight, arrive, togglePause, screenshot, loadScene, setZen };
 loadPrefs();
 aircraft.setLivery(S.livery);
 aircraft.setView(S.pitch, S.fov, window.innerWidth / window.innerHeight);
 applyQuality();
-loadRoute($('depSelect').value, $('arrSelect').value);
-world.setRealMode(S.realWorld);
-S.progress = S.route.distance * 0.35;
-updateStats();
+loadScene(S.sceneId, false);
+S.progress = startAtOf(S.sc);
+S.solarH = S.startHour;
 syncControls();
 syncSoundBtn();
 requestAnimationFrame(frame);

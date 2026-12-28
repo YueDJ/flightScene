@@ -37,14 +37,19 @@ vec3 srgb(vec3 c){
 float grain(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 void main(){
   vec3 c = texture2D(tScene, vUv).rgb;
-  c += texture2D(tBloomA, vUv).rgb * (uBloom * 0.55);
-  c += texture2D(tBloomB, vUv).rgb * (uBloom * 0.85);
+  c += texture2D(tBloomA, vUv).rgb * (uBloom * 0.5);
+  c += texture2D(tBloomB, vUv).rgb * (uBloom * 0.8);
   c *= uExposure;
   c = aces(c);
-  float vig = 1.0 - 0.16 * pow(length(vUv - 0.5) * 1.42, 2.4);
+  // 电影感调色: 轻去饱和 + 暗部偏青/亮部偏暖, 宁静不刺眼
+  float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+  c = mix(vec3(l), c, 0.93);
+  c = c * vec3(1.012, 1.0, 0.984) + vec3(0.009, 0.012, 0.019) * (1.0 - l);
+  float vig = 1.0 - 0.12 * pow(length(vUv - 0.5) * 1.42, 2.4);
   c *= vig;
   c = srgb(c);
-  c += (grain(vUv * uRes + fract(uTime) * 61.7) - 0.5) * 0.014;
+  // 静态极轻颗粒 (不再逐帧跳动, 避免整屏闪烁感)
+  c += (grain(vUv * uRes) - 0.5) * 0.0008;
   gl_FragColor = vec4(c, 1.0);
 }`;
 
