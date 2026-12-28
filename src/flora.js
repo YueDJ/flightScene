@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { hash2 } from './noise.js';
+import { hash2, clamp } from './noise.js';
 
 /* ---------- 程序化树木贴图 (Canvas) 与十字面片几何 ---------- */
 
@@ -114,6 +114,153 @@ function drawBirch(g, W, H) {
   }
 }
 
+function drawBroadleaf(g, W, H) {
+  const cx = W / 2;
+  // 树干与主枝
+  g.strokeStyle = '#5a4632'; g.lineCap = 'round';
+  g.lineWidth = 13;
+  g.beginPath(); g.moveTo(cx - 2, H); g.quadraticCurveTo(cx - 7, H * 0.72, cx + 2, H * 0.52); g.stroke();
+  g.lineWidth = 7;
+  for (const [dx, dy, ex, ey] of [[-4, 0.54, -66, 0.32], [4, 0.54, 64, 0.29], [0, 0.52, 8, 0.20], [-2, 0.57, -40, 0.42], [4, 0.56, 46, 0.40]]) {
+    g.beginPath(); g.moveTo(cx + dx, H * dy);
+    g.quadraticCurveTo(cx + dx + (ex - dx) * 0.5, H * (dy + ey) * 0.5 - 14, cx + ex, H * ey);
+    g.stroke();
+  }
+  // 蓬松叶团: 多簇圆冠叠出自然轮廓 (低饱和森林绿, 暗部扎实)
+  const pal = [[102, 34, 19], [98, 38, 23], [108, 32, 25], [92, 36, 18], [112, 36, 27], [86, 32, 21]];
+  // 底层暗部 (树冠下缘背光)
+  g.fillStyle = 'hsla(112,30%,12%,0.85)';
+  for (let i = 0; i < 16; i++) {
+    const a = hash2(i, 21, 61) * Math.PI * 2;
+    const rr = 0.45 + hash2(i, 22, 61) * 0.42;
+    g.beginPath();
+    g.ellipse(cx + Math.cos(a) * rr * 88, H * 0.33 + Math.sin(a) * rr * 108 + 14, 26 + hash2(i, 23, 61) * 16, 18 + hash2(i, 24, 61) * 10, 0, 0, 6.3);
+    g.fill();
+  }
+  for (let i = 0; i < 70; i++) {
+    const a = hash2(i, 1, 61) * Math.PI * 2;
+    const rr = Math.pow(hash2(i, 2, 61), 0.62);
+    const ex = cx + Math.cos(a) * rr * 96;
+    const ey = H * 0.30 + Math.sin(a) * rr * 114 - 8;
+    const r = 20 + hash2(i, 3, 61) * 26;
+    const c = pal[Math.floor(hash2(i, 4, 61) * pal.length)];
+    const lit = clamp(0.5 - (Math.cos(a) * 0.35 + Math.sin(a) * 0.45) * rr * 0.6 - (hash2(i, 5, 61) - 0.5) * 0.7, 0, 1);
+    const l = c[2] * (0.68 + lit * 0.85);
+    g.fillStyle = `hsla(${c[0] + (hash2(i, 6, 61) - 0.5) * 12},${c[1]}%,${l}%,0.96)`;
+    g.beginPath(); g.ellipse(ex, ey, r, r * (0.72 + hash2(i, 7, 61) * 0.34), hash2(i, 8, 61) * 3.1, 0, 6.3); g.fill();
+  }
+  // 碎叶高光 (受光面, 克制亮度避免"荧光绿")
+  for (let i = 0; i < 300; i++) {
+    const a = hash2(i, 11, 63) * Math.PI * 2;
+    const rr = Math.pow(hash2(i, 12, 63), 0.55) * 0.95;
+    const ex = cx + Math.cos(a) * rr * 98;
+    const ey = H * 0.30 + Math.sin(a) * rr * 116 - 6 - rr * 10;
+    const c = pal[Math.floor(hash2(i, 13, 63) * pal.length)];
+    const l = c[2] * (0.82 + hash2(i, 14, 63) * 0.72);
+    g.fillStyle = `hsla(${c[0] + 6 + (hash2(i, 15, 63) - 0.5) * 14},${c[1] + 4}%,${Math.min(40, l)}%,0.88)`;
+    const r = 3 + hash2(i, 16, 63) * 5.5;
+    g.beginPath(); g.ellipse(ex, ey, r, r * 0.62, hash2(i, 17, 63) * 3, 0, 6.3); g.fill();
+  }
+}
+
+function drawSnowSpruce(g, W, H) {
+  drawConifer(g, W, H, {
+    seed: 41, tiers: 26, topY: 16, baseY: 494, maxHalf: 112, wPow: 0.84, droop: 0.28, lift: 3, gap: 0.07, needles: 12, needleLen: 12,
+    trunk: '#2f2822',
+    palette: [[152, 26, 20], [158, 24, 24], [146, 28, 22], [162, 22, 19], [150, 26, 27], [142, 28, 23]],
+  });
+  const cx = W / 2;
+  const T = 26;
+  for (let i = T - 1; i >= 0; i--) {
+    const t = i / (T - 1);
+    const y = 16 + Math.pow(t, 1.04) * (494 - 16);
+    const half = 5 + Math.pow(t, 0.84) * 112;
+    for (const side of [-1, 1]) {
+      const hs = side > 0 ? 3 : 5;
+      for (let b = 0; b < 2; b++) {
+        const rr = hash2(i * 2 + b, hs, 42);
+        if (rr < 0.07) continue;
+        const w = half * (0.62 + hash2(i * 3 + b, hs, 43) * 0.55) * (b === 0 ? 1 : 0.72);
+        const yb = y + (b === 0 ? 0 : 5) - 2;
+        const droop = 0.28 * w * (0.55 + hash2(i * 5 + b, hs, 44) * 0.7);
+        // 枝条上缘积雪团块
+        const ns = 2 + (hash2(i, hs + b, 45) > 0.5 ? 1 : 0);
+        for (let k = 0; k < ns; k++) {
+          const u = 0.16 + hash2(i * 7 + k, hs + b, 46) * 0.74;
+          const sx = cx + side * (2 + (w - 2) * u);
+          const sy = yb + droop * u - 2.5;
+          const rw = 5 + w * 0.17 * (0.5 + hash2(i + k, hs + b, 47));
+          const rh = 2.6 + hash2(i * 3 + k, hs, 48) * 2.6;
+          const l = 86 + hash2(i + k, hs * 2 + b, 49) * 10;
+          g.fillStyle = `hsla(${200 + hash2(k, i, 50) * 12},${16 + hash2(k, i, 51) * 12}%,${l}%,${0.82 + hash2(k, i, 52) * 0.15})`;
+          g.beginPath(); g.ellipse(sx, sy, rw, rh, side * 0.18, 0, 6.3); g.fill();
+        }
+      }
+    }
+  }
+  // 树尖积雪
+  g.fillStyle = 'rgba(240,246,252,0.9)';
+  g.beginPath(); g.ellipse(cx, 22, 7, 11, 0, 0, 6.3); g.fill();
+}
+
+function drawPalm(g, W, H) {
+  const cx = W / 2;
+  const baseX = cx - 8, baseY = H, topX = cx + 16, topY = H * 0.30;
+  const tx = u => baseX + (topX - baseX) * u + Math.sin(u * Math.PI) * 34;
+  const ty = u => baseY + (topY - baseY) * u;
+  g.lineCap = 'round';
+  for (let i = 0; i < 46; i++) {
+    const u0 = i / 46, u1 = (i + 1) / 46;
+    g.strokeStyle = i % 2 ? '#7a6a52' : '#8e7c60';
+    g.lineWidth = 15 - u0 * 5;
+    g.beginPath(); g.moveTo(tx(u0), ty(u0)); g.lineTo(tx(u1), ty(u1)); g.stroke();
+  }
+  for (let i = 1; i < 16; i++) {
+    const u = i / 16;
+    g.strokeStyle = 'rgba(60,48,34,0.5)'; g.lineWidth = 2;
+    const px = tx(u), py = ty(u);
+    g.beginPath(); g.moveTo(px - 6 + u * 1.5, py); g.lineTo(px + 6 - u * 1.5, py + 2); g.stroke();
+  }
+  const pal = [[100, 46, 30], [94, 50, 36], [106, 42, 26], [88, 48, 32], [112, 44, 38]];
+  const nF = 13;
+  for (let i = 0; i < nF; i++) {
+    const ang = -Math.PI * 0.08 - Math.PI * 0.84 * (i / (nF - 1));
+    const droop = 0.35 + hash2(i, 1, 71) * 0.3;
+    const len = 96 + hash2(i, 2, 71) * 34;
+    const c = pal[Math.floor(hash2(i, 3, 71) * pal.length)];
+    const pts = [];
+    for (let k = 0; k <= 12; k++) {
+      const t = k / 12, rr = t * len;
+      const a = ang + Math.sin(t * 2.0) * 0.12 * (i % 2 ? 1 : -1);
+      pts.push([topX + Math.cos(a) * rr, topY + Math.sin(a) * rr * 0.55 + t * t * len * droop * 0.7]);
+    }
+    for (let k = 1; k <= 22; k++) {
+      const idx = Math.min(11, Math.floor(k / 22 * 12));
+      const [px, py] = pts[idx];
+      const [qx, qy] = pts[Math.min(12, idx + 1)];
+      const da = Math.atan2(qy - py, qx - px);
+      const ll = 13 + hash2(i, k, 73) * 10;
+      for (const side of [-1, 1]) {
+        const a2 = da + side * (0.95 + hash2(i * 3 + k, 4, 75) * 0.35);
+        const l = c[2] * (0.72 + hash2(i * 5 + k, 6, 77) * 0.75);
+        g.strokeStyle = `hsla(${c[0] + (hash2(k, i, 79) - 0.5) * 10},${c[1]}%,${Math.min(46, l)}%,0.95)`;
+        g.lineWidth = 2.2;
+        g.beginPath(); g.moveTo(px, py);
+        g.lineTo(px + Math.cos(a2) * ll, py + Math.sin(a2) * ll + 2);
+        g.stroke();
+      }
+    }
+    g.strokeStyle = `hsla(${c[0]},${c[1] - 8}%,${c[2] + 12}%,0.9)`;
+    g.lineWidth = 3;
+    g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
+    for (let k = 1; k <= 12; k++) g.lineTo(pts[k][0], pts[k][1]);
+    g.stroke();
+  }
+  for (const [dx, dy] of [[4, 6], [-6, 10], [10, 12]]) {
+    g.fillStyle = '#5a4028'; g.beginPath(); g.arc(topX + dx, topY + dy, 5, 0, 6.3); g.fill();
+  }
+}
+
 export function spruceTexture() {
   return makeTex((g, W, H) => drawConifer(g, W, H, {
     seed: 11, tiers: 28, topY: 14, baseY: 494, maxHalf: 118, wPow: 0.82, droop: 0.30, lift: 3, gap: 0.06, needles: 13, needleLen: 13,
@@ -132,6 +279,18 @@ export function larchTexture() {
 
 export function birchTexture() {
   return makeTex((g, W, H) => drawBirch(g, W, H));
+}
+
+export function broadleafTexture() {
+  return makeTex((g, W, H) => drawBroadleaf(g, W, H));
+}
+
+export function snowSpruceTexture() {
+  return makeTex((g, W, H) => drawSnowSpruce(g, W, H));
+}
+
+export function palmTexture() {
+  return makeTex((g, W, H) => drawPalm(g, W, H));
 }
 
 /* 三片交叉面片 (0°/60°/120°): 每片正反两向 → 12 三角面; 法线朝上, 受光柔和像体积树冠, 高空俯视轮廓更饱满 */

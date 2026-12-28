@@ -132,6 +132,7 @@ const KEYS = [
   { el: -6,  zen: [0.03, 0.05, 0.12],  hor: [0.13, 0.11, 0.19], sun: [0.92, 0.56, 0.38], fog: [0.12, 0.11, 0.18], light: 0.0 },
   { el: -1,  zen: [0.11, 0.15, 0.30],  hor: [0.78, 0.46, 0.32], sun: [1.0, 0.55, 0.30], fog: [0.58, 0.42, 0.36], light: 0.12 },
   { el: 4,   zen: [0.18, 0.30, 0.52],  hor: [0.86, 0.66, 0.46], sun: [1.0, 0.76, 0.50], fog: [0.76, 0.64, 0.52], light: 0.55 },
+  { el: 8,   zen: [0.20, 0.34, 0.58],  hor: [0.87, 0.71, 0.54], sun: [1.0, 0.83, 0.58], fog: [0.78, 0.69, 0.57], light: 0.82 },
   { el: 12,  zen: [0.18, 0.35, 0.64],  hor: [0.72, 0.80, 0.87], sun: [1.0, 0.93, 0.80], fog: [0.72, 0.78, 0.83], light: 1.0 },
   { el: 45,  zen: [0.14, 0.31, 0.63],  hor: [0.69, 0.79, 0.88], sun: [1.0, 0.97, 0.90], fog: [0.70, 0.78, 0.84], light: 1.2 },
 ];
@@ -201,7 +202,7 @@ export class Sky {
     this.night = smoothstep(2, -8, elDeg);
     u.uNight.value = this.night; u.uSunEl.value = elDeg;
     u.uCamPos.value.copy(camPos);
-    u.uCloudOn.value = scDef?.flagship ? 1 : 0;
+    u.uCloudOn.value = 1;
     u.uCloudCov.value = cloudCov ?? scDef?.cloud ?? 0.42;
     u.uCloudT.value = cloudT || 0;
     this.dome.position.copy(camPos);
@@ -209,8 +210,9 @@ export class Sky {
     const warm = smoothstep(14, 2, elDeg);
     this.sunLight.color.setRGB(1, lerp(0.96, 0.62, warm), lerp(0.9, 0.38, warm), THREE.SRGBColorSpace);
     // compensate grazing incidence so dawn/dusk ground stays readable
-    const graze = 0.22 / Math.max(0.22, Math.sin(Math.max(elDeg, 0) * Math.PI / 180));
-    this.sunLight.intensity = p.light * 2.0 * lerp(1, graze, warm);
+    const graze = 0.30 / Math.max(0.10, Math.sin(Math.max(elDeg, 0) * Math.PI / 180));
+    const lb = scDef?.lightBoost ?? 1;
+    this.sunLight.intensity = p.light * 2.0 * lerp(1, graze, warm) * lb;
     this.sunLight.castShadow = elDeg > 0.5;
     // 低角度阳光深度斜率大, 按掠射程度加大偏移以消除阴影痤疮
     const biasK = Math.min(graze, 3);
@@ -244,7 +246,7 @@ export class Sky {
     const hz = c => lerp(c, zl, 0.6) + 0.3;
     this.hemi.color.setRGB(lerp(0.06, hz(p.zen[0]), 1 - this.night), lerp(0.08, hz(p.zen[1]), 1 - this.night), lerp(0.14, hz(p.zen[2]), 1 - this.night), THREE.SRGBColorSpace);
     this.hemi.groundColor.setRGB(lerp(0.02, 0.2, 1 - this.night), lerp(0.025, 0.2, 1 - this.night), lerp(0.04, 0.16, 1 - this.night), THREE.SRGBColorSpace);
-    this.hemi.intensity = lerp(0.34, 0.92, 1 - this.night) + warm * 0.25;
+    this.hemi.intensity = (lerp(0.34, 0.92, 1 - this.night) + warm * 0.45) * (scDef?.hemiBoost ?? lb);
 
     const fogTint = scDef?.fogTint || p.fog;
     const fogC = [

@@ -1,7 +1,13 @@
 import * as THREE from 'three';
-import { clamp, hash2, fbm2 } from './noise.js';
-import { terrainHeight, riverMask, cityInfo, scenicX } from './scenes.js';
+import { clamp, hash2, fbm2, valueNoise2, smoothstep } from './noise.js';
+import { terrainHeight } from './scenes.js';
+import { cityInfo, metroRiverMask } from './metropolis.js';
 import { genAlpineCell } from './alpine.js';
+import { genSnowCell } from './snow.js';
+import { genForestCell } from './forest.js';
+import { genOceanCell } from './ocean.js';
+import { genPlainsCell } from './plains.js';
+import { genHillsCell } from './hills.js';
 
 export const CELL = 260;
 const ROAD_W = 26;      // 含两侧人行道
@@ -11,24 +17,33 @@ function roadCanvas(vertical) {
   const w = 256, h = 256;
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const g = c.getContext('2d');
-  // 人行道
+  // 人行道 (细铺装板)
   g.fillStyle = '#b4ac9c'; g.fillRect(0, 0, w, h);
-  g.fillStyle = 'rgba(0,0,0,0.10)';
+  g.fillStyle = 'rgba(0,0,0,0.08)';
   for (let i = 0; i < 14; i++) g.fillRect(0, i * 18 + 4, w, 1.4);
+  for (let i = 0; i < 10; i++) g.fillRect(i * 26 + 6, 0, 1.2, h);
   // 路缘
   g.fillStyle = '#8d867a'; g.fillRect(0, 30, w, 5); g.fillRect(0, h - 35, w, 5);
   // 沥青
-  g.fillStyle = '#33383d'; g.fillRect(0, 35, w, h - 70);
-  for (let i = 0; i < 260; i++) {
+  g.fillStyle = '#34393e'; g.fillRect(0, 35, w, h - 70);
+  for (let i = 0; i < 420; i++) {
     const x = hash2(i, 7, 5) * w, y = 35 + hash2(i, 13, 9) * (h - 70);
-    g.fillStyle = `rgba(255,255,255,${0.02 + hash2(i, 3, 11) * 0.04})`;
+    g.fillStyle = `rgba(255,255,255,${0.015 + hash2(i, 3, 11) * 0.04})`;
     g.fillRect(x, y, 2, 2);
   }
+  // 轮胎磨痕 (车道中央偏亮/暗)
+  for (const y of [60, 96, 160, 196]) {
+    g.fillStyle = 'rgba(0,0,0,0.07)'; g.fillRect(0, y - 2, w, 4);
+  }
   // 边线
-  g.fillStyle = '#d8d8d2'; g.fillRect(0, 44, w, 3); g.fillRect(0, h - 47, w, 3);
-  // 中央虚线
-  g.fillStyle = '#e8e8e0';
-  for (let x = 0; x < w; x += 42) g.fillRect(x, h / 2 - 2, 24, 4);
+  g.fillStyle = '#d8d8d2';
+  g.fillRect(0, 43, w, 2.6); g.fillRect(0, h - 45.6, w, 2.6);
+  // 车道虚线 (四车道: 中央双实线 + 两侧虚线)
+  g.fillStyle = '#e8d890'; g.fillRect(0, h / 2 - 2.2, w, 1.2); g.fillRect(0, h / 2 + 1.0, w, 1.2);
+  g.fillStyle = '#e2e2da';
+  for (let x = 0; x < w; x += 62) {
+    g.fillRect(x, 84, 26, 2.4); g.fillRect(x + 16, h - 86.4, 26, 2.4);
+  }
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -45,32 +60,44 @@ function facadeCanvas(kind) {
   const ge = e.getContext('2d');
   ge.fillStyle = '#000'; ge.fillRect(0, 0, w, h);
   if (kind === 'glass') {
-    g.fillStyle = '#dbe6ec'; g.fillRect(0, 0, w, h);
-    for (let y = 0; y < h; y += 12) {
-      g.fillStyle = 'rgba(255,255,255,0.22)'; g.fillRect(0, y, w, 2);
-      g.fillStyle = 'rgba(40,60,84,0.22)'; g.fillRect(0, y + 10, w, 2);
-      for (let x = 0; x < w; x += 16) {
-        g.fillStyle = `rgba(170,205,232,${0.10 + hash2(x, y, 3) * 0.22})`;
-        g.fillRect(x + 1, y + 2, 14, 8);
-        if (hash2(x, y, 77) > 0.62) {
-          ge.fillStyle = hash2(x, y, 91) > 0.4 ? '#ffd9a0' : '#cfe2ff';
-          ge.fillRect(x + 1, y + 2, 14, 8);
+    // 玻璃幕墙: 密集楼层线 + 竖向竖框, 不同玻璃反射冷暖和云影变化
+    g.fillStyle = '#d6e4ee'; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 6) {
+      const rowTone = 0.94 + hash2(y, 3, 21) * 0.16;
+      for (let x = 0; x < w; x += 8) {
+        const v = hash2(x, y, 31);
+        const tone = rowTone * (0.90 + v * 0.22);
+        const warm = v > 0.86 ? 8 : 0;
+        g.fillStyle = `rgb(${Math.round(188 * tone + warm)},${Math.round(212 * tone + warm * 0.6)},${Math.round(230 * tone)})`;
+        g.fillRect(x + 0.8, y + 0.8, 6.6, 4.6);
+        if (hash2(x, y, 77) > 0.58) {
+          ge.fillStyle = hash2(x, y, 91) > 0.42 ? '#ffd9a0' : '#cfe2ff';
+          ge.fillRect(x + 0.8, y + 0.8, 6.6, 4.6);
+        }
+      }
+      // 楼层横梁
+      g.fillStyle = 'rgba(72,92,114,0.45)'; g.fillRect(0, y + 5, w, 1.2);
+      // 高光反射条
+      if (y % 24 === 0) { g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(0, y, w, 2); }
+    }
+    for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(76,96,118,0.34)'; g.fillRect(x, 0, 1.1, h); }
+  } else if (kind === 'windows') {
+    // 中层住宅/办公楼: 砖墙 + 窗格 + 阳台阴影
+    g.fillStyle = '#c9c2b4'; g.fillRect(0, 0, w, h);
+    g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(0, 0, w, 10);
+    for (let y = 8; y < h - 8; y += 22) {
+      // 层间线
+      g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(0, y + 17, w, 2.5);
+      for (let x = 8; x < w - 8; x += 20) {
+        g.fillStyle = '#4a5560'; g.fillRect(x, y, 12, 14);
+        g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x, y, 12, 3);
+        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x - 2, y + 15, 16, 2.2);
+        if (hash2(x, y, 77) > 0.5) {
+          ge.fillStyle = hash2(x, y, 91) > 0.3 ? '#ffd9a0' : '#cfe2ff';
+          ge.fillRect(x, y, 12, 14);
         }
       }
     }
-    for (let x = 0; x < w; x += 16) { g.fillStyle = 'rgba(60,80,104,0.34)'; g.fillRect(x, 0, 1.6, h); }
-  } else if (kind === 'windows') {
-    g.fillStyle = '#c9c4ba'; g.fillRect(0, 0, w, h);
-    for (let y = 8; y < h - 8; y += 22) for (let x = 8; x < w - 8; x += 20) {
-      g.fillStyle = '#4a5560'; g.fillRect(x, y, 12, 14);
-      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x, y, 12, 3);
-      g.fillStyle = 'rgba(0,0,0,0.18)'; g.fillRect(x - 2, y + 15, 16, 2);
-      if (hash2(x, y, 77) > 0.5) {
-        ge.fillStyle = hash2(x, y, 91) > 0.3 ? '#ffd9a0' : '#cfe2ff';
-        ge.fillRect(x, y, 12, 14);
-      }
-    }
-    g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(0, 0, w, 6);
   } else { // house wall
     g.fillStyle = '#efe9dd'; g.fillRect(0, 0, w, h);
     g.fillStyle = 'rgba(0,0,0,0.05)';
@@ -95,16 +122,16 @@ export function makeTextures() {
   };
 }
 
-/* ---------------- 调色板 (对标参考图) ---------------- */
+/* ---------------- 调色板 ---------------- */
 const WALL_MID = [0xe8e4da, 0xd8d0c0, 0xc8d0d8, 0xd8b8b0, 0xa8c8c0, 0xb8c8d8, 0xe0d8c8, 0xa85a48, 0x9ab0a8, 0xd0c8b8];
 const WALL_HOUSE = [0xf0ead8, 0xe8d8c0, 0xd8e0e0, 0xe8c8b8, 0xc8d8c0, 0xf0f0ea, 0xe0c8d0, 0xd0d8e0];
-const ROOF_HOUSE = [0x8a4a3a, 0x6a7078, 0x4a7a72, 0xb06040, 0x505860, 0x7a8890, 0x9a5a4a, 0x3f6a62];
-const GLASS_TINT = [0xd2e0ea, 0xc4d6e6, 0xdce8ee, 0xb4c8dc, 0xcad8e2, 0xd6e2e8, 0xa4bcd4];
+const ROOF_HOUSE = [0xa85a48, 0x8a9098, 0x6a9a92, 0xc47a58, 0x707880, 0x96a2aa, 0xb87a66, 0x5f8a82];
+const GLASS_TINT = [0xeef4f8, 0xd6e4f0, 0xc0d4e4, 0xf2eee2, 0xb4cedc, 0xe0e8ea, 0xa6c2d8, 0xf6f2e6, 0xd2dbd0, 0x9ec0cc];
 const CAR_COLORS = [0x9a4a42, 0xb89a5a, 0x5a7a78, 0x6a7a5a, 0x4a6080, 0xd8d4cc, 0xa86a4a, 0x6a5a70, 0x2a2e34, 0xb0aca4];
-const LEAF = [0x4c7438, 0x587e3e, 0x406a32, 0x638647, 0x476f38, 0x6b8a4c, 0x54703a, 0x788a4a];
-const LEAF_FOREST = [0x35603a, 0x3f6c42, 0x2f5836, 0x4a7848, 0x3b6740, 0x446f41, 0x527a45, 0x386a3f];
-const LEAF_AUTUMN = [0xc89a6a, 0xb88a5a, 0xa89040, 0xba7a48];
-const CONIFER = [0x2a4c3c, 0x254638, 0x315648, 0x1e3f32, 0x2d5040, 0x36594a];
+const BROAD_TINTS = [0xffffff, 0xedf5dc, 0xdfeecc, 0xf4f6e2, 0xd4e8c4, 0xe6f0d0, 0xf4e6c4, 0xe2edd6];
+const SPRUCE_TINTS = [0xffffff, 0xe6f0d8, 0xccdcc0, 0xf2f6e6, 0xb9d0b4, 0xd6e2c6];
+const BIRCH_TINTS = [0xffffff, 0xf4f0cc, 0xdfe9c2, 0xe9e2b0];
+const ROCK_TINTS = [0x8f8a80, 0x9a948a, 0x7c7a74, 0xa39a8c, 0x86837c];
 
 const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
@@ -123,15 +150,17 @@ export function roofGeometry() {
 }
 
 /* ---------------- 单元格生成 ---------------- */
-/* out 各数组收集实例记录 {x,y,z,sx,sy,sz,ry,c} */
 export function genCell(sc, cx, cz, out) {
   const X0 = cx * CELL, Z0 = cz * CELL;
   const seed = sc.seed;
   const h0 = hash2(cx, cz, seed + 13);
-  const urban = sc.id === 'city' ? cityInfo(X0 + 130, Z0 + 130, seed) : null;
-
   if (sc.id === 'alpine') { genAlpineCell(sc, cx, cz, X0, Z0, h0, out); return; }
-  // 内容只由世界坐标决定, 与相机距离无关 → 散布窗口重建后同一格内容完全一致, 不跳变
+  if (sc.id === 'snow') { genSnowCell(sc, cx, cz, X0, Z0, h0, out); return; }
+  if (sc.id === 'forest') { genForestCell(sc, cx, cz, X0, Z0, h0, out); return; }
+  if (sc.id === 'ocean') { genOceanCell(sc, cx, cz, X0, Z0, h0, out); return; }
+  if (sc.id === 'plains') { genPlainsCell(sc, cx, cz, X0, Z0, h0, out); return; }
+  if (sc.id === 'hills') { genHillsCell(sc, cx, cz, X0, Z0, h0, out); return; }
+  const urban = sc.id === 'city' ? cityInfo(X0 + 130, Z0 + 130, seed) : null;
   if (urban && urban.kind !== 'none') {
     genCityCell(sc, cx, cz, X0, Z0, urban, h0, out);
     return;
@@ -150,7 +179,7 @@ function road(sc, x, z, len, vertical, out, y) {
     const px = vertical ? x : x - len / 2 + t * len;
     const pz = vertical ? z - len / 2 + t * len : z;
     const g = terrainHeight(sc, px, pz);
-    const rv = riverMask(px, pz, sc.seed, city ? 1.15 : 1);
+    const rv = metroRiverMask(px, pz, sc.seed);
     // 城市: 只要路下有河岸下切 (rv>0.03 时地面已低于台地 1m 以上) 就按整段桥面落到桥墩, 不留悬空路段
     const wet = city ? (g < 4 || rv > 0.03) : (g < 0.5 || rv > 0.4);
     samples.push({ px, pz, g, wet });
@@ -158,62 +187,61 @@ function road(sc, x, z, len, vertical, out, y) {
     if (wet) waterN++; else { landSum += g; landN++; }
   }
   const waterFrac = waterN / N;
-  if (waterFrac > 0.6 && !city) return; // 自然场景河面太宽不修路; 城市一律架桥
+  if (waterFrac > 0.6 && !city) return;
   const bridge = city ? waterN > 0 : (waterFrac > 0.04 && sc.water !== 'ocean' && sc.water !== 'lake');
   const landY = landN ? landSum / landN : y;
-  // 桥面/路面顶面统一在 deckBase + 0.24
   const deckBase = city && bridge ? y : Math.max(landY, city ? y - 0.6 : (bridge ? 9 : landY));
   const rec = bridge
     ? { x, y: deckBase - 0.51, z, sx: vertical ? ROAD_W : len, sy: 1.5, sz: vertical ? len : ROAD_W, ry: 0, c: 0xffffff }
     : { x, y: deckBase + 0.12, z, sx: vertical ? ROAD_W : len, sy: 0.24, sz: vertical ? len : ROAD_W, ry: 0, c: 0xffffff };
   (vertical ? out.roadV : out.roadH).push(rec);
   if (bridge) {
+    const top = deckBase + 0.24;
+    // 桥面护栏
+    if (city) {
+      for (const side of [-1, 1]) {
+        const off = side * (ROAD_W / 2 - 0.5);
+        out.detail.push({
+          x: x + (vertical ? off : 0), y: top + 0.55, z: z + (vertical ? 0 : off),
+          sx: vertical ? 0.5 : len, sy: 1.1, sz: vertical ? len : 0.5, ry: 0, c: 0xd0ccc2,
+        });
+      }
+    }
     for (let i = 0; i < N; i++) {
       const s = samples[i];
-      const top = deckBase + 0.24;
-      // 陆地段若已贴地则不需要桥墩; 河面/岸坡段落墩, 隔点布置 (跨度约 23~58m) 控制实例数
       if (!s.wet && s.g > top - 0.6) continue;
       if (i % 2 === 1) continue;
       const bot = Math.min(s.g, -6) - 2;
       if (top - bot < 2) continue;
-      out.pier.push({ x: s.px, y: (top + bot) / 2, z: s.pz, sx: 4.5, sy: top - bot, sz: 4.5, ry: 0, c: 0x8f8a80 });
+      out.pier.push({ x: s.px, y: (top + bot) / 2, z: s.pz, sx: 4.8, sy: top - bot, sz: 4.8, ry: 0, c: 0x8f8a80 });
     }
   }
   return minG;
 }
 
-function tree(sc, x, z, out, kind, hgt) {
+function tree(sc, x, z, out, kind, hgt, ry) {
   const gh = terrainHeight(sc, x, z);
-  if (gh < 3 || gh > (sc.id === 'snow' ? 1000 : 1500)) return;
+  if (gh < 3 || gh > 1100) return;
   const r = hash2(x | 0, z | 0, sc.seed + 101);
-  const th = hgt || (8 + r * 12);
+  const r2 = hash2(x | 0, z | 0, sc.seed + 107);
+  const th = hgt || (8 + r * 7);
+  const yaw = ry != null ? ry : r2 * 6.28;
   if (kind === 'conifer') {
-    out.conifer.push({ x, y: gh + th * 0.42, z, sx: th * 0.34, sy: th * 0.95, sz: th * 0.34, ry: r * 6.28, c: pick(CONIFER, r) });
-    if (sc.snow) out.snowcap.push({ x, y: gh + th * 0.69, z, sx: th * 0.26, sy: th * 0.42, sz: th * 0.26, ry: r * 6.28, c: 0xf2f6fa });
-  } else if (sc.id === 'forest') {
-    // 森林树冠更宽更低, 树冠彼此搭接直接盖住地表 (无树干) → 从空中读成连续树海
-    const cr = th * (0.46 + r * 0.12) * 1.55;
-    out.canopy.push({
-      x, y: gh + th * 0.44, z, sx: cr, sy: cr * (0.82 + r * 0.22), sz: cr, ry: r * 6.28,
-      c: pick(LEAF_FOREST, r),
-    });
+    out.spruce.push({ x, y: gh - 0.25, z, sx: th * 0.42, sy: th / 2, sz: th * 0.42, ry: yaw, c: pick(SPRUCE_TINTS, r * 9) });
+  } else if (kind === 'birch') {
+    out.birch.push({ x, y: gh - 0.25, z, sx: th * 0.66, sy: th / 2, sz: th * 0.66, ry: yaw, c: pick(BIRCH_TINTS, r * 11) });
   } else {
-    const cr = th * (0.34 + r * 0.14) * (sc.id === 'hills' ? 1.25 : 1);
-    out.trunk.push({ x, y: gh + th * 0.2, z, sx: 1, sy: th * 0.4, sz: 1, ry: 0, c: 0x6a5038 });
-    const autumn = sc.id === 'city' && hash2(x | 0, z | 0, sc.seed + 131) > 0.86;
-    out.canopy.push({
-      x, y: gh + th * 0.62, z, sx: cr, sy: cr * (0.85 + r * 0.3), sz: cr, ry: r * 6.28,
-      c: autumn ? pick(LEAF_AUTUMN, r) : pick(LEAF, r),
-    });
+    const w = th * (0.60 + r * 0.16);
+    out.broadleaf.push({ x, y: gh - 0.25, z, sx: w, sy: th / 2, sz: w, ry: yaw, c: pick(BROAD_TINTS, r * 9) });
   }
 }
 
 function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
   const y = urban.plateau;
   const seed = sc.seed;
-  // 建筑一律按实际地形高度落地; 河道/岸坡处 (地面明显低于台地) 不放置, 避免悬空
   const gy = (px, pz) => terrainHeight(sc, px, pz);
-  // 道路: 横向通长, 纵向只填两条横路之间, 端到端相接且互不重叠
+
+  // 路网: 每 130m 一条街 (四车道 + 人行道)
   road(sc, X0 + 130, Z0, CELL, false, out, y);
   road(sc, X0 + 130, Z0 + 130, CELL, false, out, y);
   road(sc, X0, Z0 + 65, 104, true, out, y);
@@ -226,96 +254,173 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
     const [bx, bz] = blocks[bi];
     const bX = X0 + bx, bZ = Z0 + bz;
     const bh = hash2(cx * 4 + bi, cz, seed + 29);
-    const park = bh > 0.88 && urban.kind !== 'core';
+    const gc = gy(bX, bZ);
+    if (gc < y - 2.5) continue; // 河道占用街区
+    const baseY = Math.max(gc, y - 0.25);
+    const park = (urban.kind !== 'core' && bh > 0.84) || (urban.kind === 'core' && bh > 0.92);
     if (park) {
-      const n = 8 + Math.floor(bh * 8);
+      const n = 16 + Math.floor(bh * 10);
       for (let i = 0; i < n; i++) {
         const rx = hash2(cx * 9 + i, cz * 3 + bi, seed + 41), rz = hash2(cx * 5, cz * 7 + i + bi, seed + 53);
-        tree(sc, bX - 44 + rx * 88, bZ - 44 + rz * 88, out, hash2(i, bi, seed + 61) > 0.75 ? 'conifer' : 'broad', 9 + rx * 9);
+        const px = bX - 42 + rx * 84, pz = bZ - 42 + rz * 84;
+        const k = hash2(i, bi, seed + 61);
+        const kind = k > 0.72 ? 'conifer' : k > 0.60 ? 'birch' : 'broad';
+        tree(sc, px, pz, out, kind, 9.5 + rx * 7);
       }
       continue;
     }
     if (urban.kind === 'core') {
-      const n = 1 + (bh > 0.5 ? 1 : 0);
+      const n = 2 + (bh > 0.55 ? 1 : 0);
+      const cells = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]];
       for (let i = 0; i < n; i++) {
+        const [qx, qz] = cells[(i + (bh > 0.7 ? 3 : 0)) % 4];
         const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
         const rh = hash2(cx + i + bi, cz - i, seed + 67);
-        const w = 26 + rh * 16, d = 26 + rx * 16;
-        const hgt = (60 + Math.pow(rh, 1.6) * 150) * clamp(1.25 - urban.d / 1600, 0.45, 1.2);
-        const px = bX - 26 + rx * 52, pz = bZ - 26 + rz * 52;
+        const w = 20 + rh * 15, d = 20 + rx * 15;
+        const px = bX - 25 + qx * 50 + (rx - 0.5) * 9;
+        const pz = bZ - 25 + qz * 50 + (rz - 0.5) * 9;
         const g = gy(px, pz);
-        if (g < y - 1.0) continue;
-        out.tower.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: pick(GLASS_TINT, rh) });
-        if (rh > 0.55) {
-          const th2 = 14 + rx * 26;
-          // 顶部体块下沉 0.8m 嵌入塔身, 避免共面闪烁
-          out.top.push({ x: px, y: g + hgt + th2 / 2 - 0.8, z: pz, sx: w * 0.62, sy: th2, sz: d * 0.62, ry: 0, c: pick(GLASS_TINT, rx) });
+        if (g < y - 1.2) continue;
+        // 越靠城市中心越高, 形成天际线
+        const centerK = clamp(1.34 - urban.d / 1500, 0.38, 1.34);
+        const hgt = Math.min(255, (46 + Math.pow(rh, 2.0) * 290) * centerK);
+        const tint = pick(GLASS_TINT, rh);
+        out.tower.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: tint });
+        // 退台塔冠
+        if (hgt > 95) {
+          const th2 = 10 + rx * 24;
+          const w2 = w * (0.62 + rz * 0.14);
+          out.top.push({ x: px + (rx - 0.5) * 3, y: g + hgt + th2 / 2 - 0.8, z: pz + (rz - 0.5) * 3, sx: w2, sy: th2, sz: w2 * (0.8 + rh * 0.2), ry: 0, c: pick(GLASS_TINT, rx) });
+          // 天线 / 桅杆
+          if (rh > 0.52) {
+            const sh = 8 + rx * 10;
+            out.detail.push({ x: px, y: g + hgt + th2 + sh / 2 - 0.6, z: pz, sx: 1.3, sy: sh, sz: 1.3, ry: 0, c: 0x9aa0a6 });
+          }
         }
+        // 屋顶设备
         const nd = 1 + Math.floor(rz * 3);
         for (let k = 0; k < nd; k++) {
           out.detail.push({
-            x: px - w * 0.3 + hash2(k, i + bi, seed + 71) * w * 0.6, y: g + hgt + 1.1, z: pz - d * 0.3 + hash2(i, k + bi, seed + 73) * d * 0.6,
-            sx: 4 + rx * 5, sy: 3.2, sz: 4 + rz * 5, ry: 0, c: 0xb8b4ac,
+            x: px - w * 0.28 + hash2(k, i + bi, seed + 71) * w * 0.56, y: g + hgt + 1.0, z: pz - d * 0.28 + hash2(i, k + bi, seed + 73) * d * 0.56,
+            sx: 3.4 + rx * 4.5, sy: 3.0, sz: 3.4 + rz * 4.5, ry: 0, c: 0xb8b4ac,
           });
         }
-        for (let k = 0; k < 3; k++) tree(sc, px - w / 2 - 8 + k * (w + 16) / 2, pz + d / 2 + 9, out, 'broad', 8 + rx * 4);
+        // 街角行道树
+        for (let k = 0; k < 3; k++) {
+          const side = k === 0 ? -1 : 1;
+          const tpx = k === 2 ? px + side * (w / 2 + 9) : px + (k === 0 ? -1 : 1) * (w * 0.26);
+          const tpz = k === 2 ? pz : pz + side * (d / 2 + 9);
+          if (Math.abs(tpx - bX) < 46 && Math.abs(tpz - bZ) < 46) tree(sc, tpx, tpz, out, 'broad', 8.5 + rx * 4);
+        }
       }
     } else if (urban.kind === 'urban') {
-      const n = 3 + Math.floor(bh * 3);
+      const bigTower = bh > 0.80;
+      if (bigTower) {
+        const rx = hash2(cx * 7 + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + bi, seed + 53);
+        const rh = hash2(cx + bi, cz, seed + 67);
+        const w = 23 + rh * 9, d = 23 + rx * 9;
+        const px = bX + (rx - 0.5) * 16, pz = bZ + (rz - 0.5) * 16;
+        const g = gy(px, pz);
+        if (g > y - 1.2) {
+          const hgt = 72 + rh * 58;
+          out.tower.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: pick(GLASS_TINT, rh) });
+          out.top.push({ x: px, y: g + hgt + 8, z: pz, sx: w * 0.66, sy: 17, sz: d * 0.66, ry: 0, c: pick(GLASS_TINT, rx) });
+          out.detail.push({ x: px, y: g + hgt + 18.5, z: pz, sx: 1.1, sy: 14, sz: 1.1, ry: 0, c: 0x9aa0a6 });
+          for (let k = 0; k < 4; k++) {
+            const a = k * Math.PI / 2 + 0.6;
+            tree(sc, px + Math.cos(a) * (w * 0.72), pz + Math.sin(a) * (d * 0.72), out, k === 1 ? 'conifer' : 'broad', 9 + rx * 4);
+          }
+        }
+        continue;
+      }
+      const n = 4 + Math.floor(bh * 3);
       for (let i = 0; i < n; i++) {
-        const gx = i % 2, gz = Math.floor(i / 2);
+        const gx = i % 2, gz = Math.floor(i / 2) % 2;
         const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
         const rh = hash2(cx + i + bi, cz - i, seed + 67);
-        const w = 17 + rh * 12, d = 17 + rx * 12;
-        const hgt = 16 + Math.pow(rh, 1.4) * 34;
-        const px = bX - 26 + gx * 40 + rx * 12, pz = bZ - 30 + gz * 34 + rz * 12;
+        const w = 16 + rh * 10, d = 15 + rx * 10;
+        const hgt = 14 + Math.pow(rh, 1.35) * 40;
+        const px = bX - 25 + gx * 46 + rx * 8, pz = bZ - 25 + gz * 46 + rz * 8;
         const g = gy(px, pz);
-        if (g < y - 1.0) continue;
+        if (g < y - 1.2) continue;
         out.mid.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: pick(WALL_MID, rh) });
-        // 屋顶设备下沉 0.3m 嵌入楼体
-        out.detail.push({ x: px + w * 0.18, y: g + hgt + 0.8, z: pz - d * 0.15, sx: w * 0.3, sy: 2.2, sz: d * 0.3, ry: 0, c: 0xa8a49c });
-        if (rz > 0.5) tree(sc, px + w / 2 + 7, pz, out, 'broad', 8 + rx * 5);
+        out.detail.push({ x: px + w * 0.18, y: g + hgt + 0.9, z: pz - d * 0.15, sx: w * 0.3, sy: 2.2, sz: d * 0.3, ry: 0, c: 0xa8a49c });
+        if (rz > 0.35) tree(sc, px + (gx ? 1 : -1) * (w / 2 + 7), pz + (gz ? 1 : -1) * (d / 2 + 7), out, rz > 0.8 ? 'conifer' : 'broad', 8 + rx * 5);
       }
     } else { // suburb
-      const n = 5 + Math.floor(bh * 4);
-      for (let i = 0; i < n; i++) {
-        const gx = i % 2, gz = Math.floor(i / 2);
-        const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
-        const rh = hash2(cx + i + bi, cz - i, seed + 67);
-        const w = 13 + rh * 7, d = 14 + rx * 7;
-        const wh = 6 + rh * 4.5, rh2 = 3.4 + rz * 2.6;
-        const px = bX - 28 + gx * 44 + rx * 10, pz = bZ - 32 + gz * 30 + rz * 10;
-        const g = gy(px, pz);
-        if (g < y - 1.0) continue;
-        const ry = rz > 0.5 ? Math.PI / 2 : 0;
-        out.house.push({ x: px, y: g + wh / 2, z: pz, sx: w, sy: wh, sz: d, ry, c: pick(WALL_HOUSE, rh) });
-        // 屋顶下压 0.15m 扣住墙体, 且几何无底面 → 不再与墙顶共面
-        out.roof.push({ x: px, y: g + wh - 0.15, z: pz, sx: (ry ? d : w) * 1.14, sy: rh2, sz: (ry ? w : d) * 1.14, ry, c: pick(ROOF_HOUSE, rz) });
-        if (rz > 0.72) tree(sc, px + (gx ? -1 : 1) * (w / 2 + 6), pz + d / 2 + 5, out, 'broad', 7 + rx * 6);
+      // 2 排 × 4 列 独栋住宅 + 院落树
+      for (let row = 0; row < 2; row++) {
+        for (let col = 0; col < 4; col++) {
+          const i = row * 4 + col;
+          const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
+          const rh = hash2(cx + i + bi, cz - i, seed + 67);
+          const w = 11.5 + rh * 4.5, d = 9.5 + rx * 3.5;
+          const wh = 5.2 + rh * 3.2, rh2 = 3.0 + rz * 2.2;
+          const px = bX - 39 + col * 26 + (rx - 0.5) * 4;
+          const pz = bZ - 27 + row * 54 + (rz - 0.5) * 4;
+          const g = gy(px, pz);
+          if (g < y - 1.2) continue;
+          const ry = (row === 1 ? Math.PI : 0) + (rz - 0.5) * 0.08;
+          out.house.push({ x: px, y: g + wh / 2, z: pz, sx: w, sy: wh, sz: d, ry, c: pick(WALL_HOUSE, rh) });
+          out.roof.push({ x: px, y: g + wh - 0.15, z: pz, sx: w * 1.16, sy: rh2, sz: d * 1.18, ry, c: pick(ROOF_HOUSE, rz) });
+          if (hash2(i, bi + cx, seed + 71) > 0.42) {
+            tree(sc, px + (col % 2 ? 1 : -1) * (w / 2 + 5.5), pz + (row ? 1 : -1) * (d / 2 + 5.5), out, hash2(i, cz, seed + 73) > 0.82 ? 'conifer' : 'broad', 7.5 + rx * 5);
+          }
+        }
       }
     }
   }
-  // 行道树 + 路灯 + 车辆 (全部确定性生成)
-  for (let i = 0; i < 5; i++) {
-    const tx = X0 + 24 + i * 52;
-    if (hash2(cx + i, cz, seed + 83) > 0.55) tree(sc, tx, Z0 + 17, out, 'broad', 8 + hash2(i, cx, seed + 89) * 4);
-    if (hash2(cx, cz + i, seed + 97) > 0.55) tree(sc, X0 + 17, Z0 + 24 + i * 52, out, 'broad', 8 + hash2(i, cz, seed + 101) * 4);
+
+  // 行道树 (沿本格两条横向街道与两条纵向街道)
+  const treeP = urban.kind === 'core' ? 0.42 : urban.kind === 'urban' ? 0.62 : 0.58;
+  for (const rz of [0, 130]) {
+    for (let i = 0; i < 8; i++) {
+      const tx = X0 + 18 + i * 32 + (hash2(cx * 3 + i, cz + rz, seed + 83) - 0.5) * 8;
+      if (Math.abs(tx - X0) < 18 || Math.abs(tx - (X0 + 130)) < 18 || Math.abs(tx - (X0 + 260)) < 18) continue;
+      for (const side of [-1, 1]) {
+        if (hash2(cx * 5 + i, cz * 7 + rz + side, seed + 89) > treeP) continue;
+        const tz = Z0 + rz + side * 12.2;
+        const gh = gy(tx, tz);
+        if (gh < y - 2) continue;
+        tree(sc, tx, tz, out, hash2(i, side + rz, seed + 91) > 0.85 ? 'conifer' : 'broad', 8.5 + hash2(i, cx, seed + 93) * 4.5);
+      }
+    }
   }
-  for (const [lx, lz] of [[13, 13], [143, 143]]) {
+  for (const rx of [0, 130]) {
+    for (const seg of [65, 195]) {
+      for (let i = 0; i < 3; i++) {
+        const tz = Z0 + seg - 36 + i * 36 + (hash2(cx + i, cz * 3 + seg, seed + 95) - 0.5) * 8;
+        for (const side of [-1, 1]) {
+          if (hash2(cx * 7 + i, cz * 5 + seg + side, seed + 97) > treeP) continue;
+          const tx = X0 + rx + side * 12.2;
+          const gh = gy(tx, tz);
+          if (gh < y - 2) continue;
+          tree(sc, tx, tz, out, 'broad', 8.5 + hash2(i, cz, seed + 99) * 4);
+        }
+      }
+    }
+  }
+
+  // 路灯
+  for (const [lx, lz] of [[13, 13], [117, 117], [143, 143], [13, 143]]) {
     const lg = gy(X0 + lx, Z0 + lz);
-    if (lg < y - 1.0) continue;
+    if (lg < y - 1.2) continue;
     out.lamp.push({ x: X0 + lx, y: lg + 3.6, z: Z0 + lz, sx: 1, sy: 7.2, sz: 1, ry: 0, c: 0x3a4048 });
     out.lampHead.push({ x: X0 + lx, y: lg + 7.4, z: Z0 + lz, sx: 1, sy: 1, sz: 1, ry: 0, c: 0xffd9a0 });
   }
-  const nc = 1 + Math.floor(h0 * 3);
+
+  // 车流: 四车道, 分布在本格街道上
+  const nc = 2 + Math.floor(h0 * 3);
   for (let i = 0; i < nc; i++) {
-    const vert = hash2(cx + i, cz, seed + 113) > 0.5;
-    const dir = hash2(cx, cz + i, seed + 127) > 0.5 ? 1 : -1;
-    const lane = (vert ? X0 : Z0) + (hash2(i, cx + cz, seed + 131) > 0.5 ? 130 : 0) + dir * 4.5;
+    const vert = hash2(cx + i * 3, cz, seed + 113) > 0.5;
+    const dir = hash2(cx, cz + i * 5, seed + 127) > 0.5 ? 1 : -1;
+    const roadIdx = hash2(i, cx + cz, seed + 131) > 0.5 ? 130 : 0;
+    const laneOff = dir * (hash2(i * 3, cz, seed + 133) > 0.5 ? 2.3 : 6.8);
+    const lane = (vert ? X0 + roadIdx : Z0 + roadIdx) + laneOff;
     out.car.push({
       vert, lane, dir, pos0: hash2(cx * 3 + i, cz, seed + 137) * CELL,
       ox: X0, oz: Z0,
-      speed: 9 + hash2(i, cz, seed + 139) * 7, y: y + 0.92,
+      speed: 11 + hash2(i, cz, seed + 139) * 8, y: y + 0.92,
       c: pick(CAR_COLORS, hash2(cx + cz, i, seed + 149)),
     });
   }
@@ -323,79 +428,52 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
 
 function genNatureCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  if (h0 > 0.94) return;
-  const moist = fbm2((X0 + 130) * 0.0008, (Z0 + 130) * 0.0008, seed + 777, 2);
-  const gh = terrainHeight(sc, X0 + 130, Z0 + 130);
+  if (h0 > 0.95) return;
+  const cxm = X0 + 130, czm = Z0 + 130;
+  const gh = terrainHeight(sc, cxm, czm);
 
-  // 风景公路由地形着色器连续绘制; 这里只生成沿线车辆
-  if (sc.id === 'hills' || sc.id === 'forest' || sc.id === 'plains') {
-    const cmx = scenicX(Z0 + CELL / 2, seed);
-    if (cmx >= X0 && cmx < X0 + CELL && hash2(cx, cz, seed + 211) > 0.5) {
-      const nc = 1 + (hash2(cx, cz, seed + 213) > 0.72 ? 1 : 0);
-      for (let i = 0; i < nc; i++) {
-        out.car.push({
-          scenic: true, oz: Z0, pos0: hash2(cx, cz + i, seed + 219) * CELL,
-          dir: hash2(cx + i, cz, seed + 217) > 0.5 ? 1 : -1,
-          speed: 9 + hash2(i, cz, seed + 223) * 8, y: 0,
-          c: pick(CAR_COLORS, hash2(cx + cz, i, seed + 227)),
-        });
-      }
+  // 林地斑块 (与地形着色中的 wood 因子一致)
+  const wood = fbm2(cxm * 0.0016, czm * 0.0016, seed + 421, 2);
+  const ff = smoothstep(0.48, 0.62, wood);
+  if (gh > 4 && ff > 0.03) {
+    const n = Math.round(ff * 58 * (sc.lod ?? 1));
+    for (let i = 0; i < n; i++) {
+      const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
+      const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
+      if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > 0.12 + 0.88 * smoothstep(0.30, 0.46, valueNoise2(tx * 0.0065, tz * 0.0065, seed + 147))) continue;
+      const r = hash2(i + cx * 3, cz * 5, seed + 101);
+      const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
+      if (r < 0.12) tree(sc, tx, tz, out, 'birch', 11 + r2 * 7);
+      else if (r < 0.46) tree(sc, tx, tz, out, 'conifer', 15 + r2 * 12);
+      else tree(sc, tx, tz, out, 'broad', 14 + r2 * 10);
     }
   }
-
-  let density = 0, coniferRatio = 0.3, base = 3 + h0 * 3;
-  switch (sc.id) {
-    case 'forest': density = 0.88; coniferRatio = 0.36; base = 22 + h0 * 8; break;
-    case 'snow': density = gh < 950 ? 0.75 : 0.14; coniferRatio = 0.95; base = 7 + h0 * 5; break;
-    case 'hills': density = 0.68; coniferRatio = 0.30; base = 7 + h0 * 6; break;
-    case 'plains': density = 0.30; coniferRatio = 0.20; base = 3 + h0 * 2; break;
-    case 'ocean': density = gh > 8 ? 0.70 : 0; coniferRatio = 0.10; base = 7 + h0 * 6; break;
-    case 'city': density = 0.45; coniferRatio = 0.30; base = 4 + h0 * 4; break;
+  // 乡野散落乔木
+  if (hash2(cx, cz, seed + 161) > 0.62 && gh > 4) {
+    const tx = X0 + hash2(cx * 3, cz * 7, seed + 163) * CELL;
+    const tz = Z0 + hash2(cx * 5, cz * 11, seed + 167) * CELL;
+    tree(sc, tx, tz, out, hash2(cx, cz, seed + 171) > 0.75 ? 'conifer' : 'broad', 11 + hash2(cx, cz, seed + 173) * 8);
   }
-  if (sc.id === 'forest' && moist > 0.68) density *= 0.30; // 林间空地
-  const n = Math.round(density * base * (sc.lod ?? 1));
-  const hasRoad = sc.id === 'hills' || sc.id === 'forest' || sc.id === 'plains';
-  const roadClear = sc.id === 'forest' ? 38 : sc.id === 'hills' ? 24 : 16;
-  for (let i = 0; i < n; i++) {
-    const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
-    const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-    if (hasRoad && Math.abs(tx - scenicX(tz, seed)) < roadClear) continue;
-    const kind = hash2(i + cx, cz, seed + 101) < coniferRatio ? 'conifer' : 'broad';
-    const hgt = sc.id === 'forest' ? 18 + rx * 14 : sc.id === 'hills' ? 12 + rx * 14 : undefined;
-    tree(sc, tx, tz, out, kind, hgt);
+  // 乡野农舍
+  if (h0 < 0.055 && gh > 6) {
+    const fx = X0 + 60 + h0 * 300, fz = Z0 + 70 + hash2(cx, cz, seed + 163) * 130;
+    const fh = terrainHeight(sc, fx, fz);
+    if (fh > 5) {
+      out.house.push({ x: fx, y: fh + 4.0, z: fz, sx: 16, sy: 8, sz: 12, ry: 0.1, c: 0xe8dcc8 });
+      out.roof.push({ x: fx, y: fh + 7.8, z: fz, sx: 18, sy: 5.2, sz: 14, ry: 0.1, c: 0x9a4a3a });
+      out.silo.push({ x: fx + 14, y: fh + 6.5, z: fz + 5, sx: 3.0, sy: 13, sz: 3.0, ry: 0, c: 0xd4d0c4 });
+    }
   }
-  // 岩石
-  if ((sc.id === 'snow' || sc.id === 'hills' || sc.id === 'forest') && gh > 200) {
-    const nr = Math.round((sc.id === 'snow' ? 1.2 : 0.8) * h0);
-    for (let i = 0; i < nr; i++) {
-      const rx = hash2(cx * 3 + i, cz * 7, seed + 151), rz = hash2(cx * 11, cz * 5 + i, seed + 157);
-      const x = X0 + rx * CELL, z = Z0 + rz * CELL;
+  // 河岸与山坡散石
+  if (gh > 3 && gh < 400) {
+    const nb = Math.floor(hash2(cx * 7, cz * 13, seed + 181) * 1.6 * (sc.lod ?? 1));
+    for (let i = 0; i < nb; i++) {
+      const x = X0 + hash2(cx * 17 + i, cz * 19, seed + 163) * CELL;
+      const z = Z0 + hash2(cx * 23, cz * 29 + i, seed + 167) * CELL;
       const h = terrainHeight(sc, x, z);
-      if (h < 4) continue;
-      const s = 3 + rx * 8;
-      out.rock.push({ x, y: h + s * 0.2, z, sx: s, sy: s * 0.7, sz: s, ry: rz * 6.28, c: sc.id === 'snow' ? 0x8a7a6a : 0x8a8478 });
-      if (sc.snow) out.snowcap.push({ x, y: h + s * 0.5, z, sx: s * 0.8, sy: s * 0.28, sz: s * 0.8, ry: rz * 6.28, c: 0xf2f6fa });
-    }
-  }
-  // 农田元素
-  if (sc.id === 'plains' || (sc.id === 'city' && h0 < 0.3)) {
-    if (h0 < 0.1) {
-      const fx = X0 + 60 + h0 * 140, fz = Z0 + 60 + hash2(cx, cz, seed + 163) * 140;
-      const fh = terrainHeight(sc, fx, fz);
-      if (fh > 4) {
-        out.house.push({ x: fx, y: fh + 3.5, z: fz, sx: 14, sy: 7, sz: 11, ry: 0, c: 0xe8dcc8 });
-        out.roof.push({ x: fx, y: fh + 6.85, z: fz, sx: 16, sy: 4.5, sz: 13, ry: 0, c: 0x9a4a3a });
-        out.house.push({ x: fx + 26, y: fh + 4.5, z: fz + 6, sx: 18, sy: 9, sz: 13, ry: 0, c: 0xb05040 });
-        out.roof.push({ x: fx + 26, y: fh + 8.85, z: fz + 6, sx: 20, sy: 5, sz: 15, ry: 0, c: 0x6a7078 });
-      }
-    }
-    const nh = sc.id === 'plains' ? Math.round(h0 * 3) : 0;
-    for (let i = 0; i < nh; i++) {
-      const rx = hash2(cx * 5 + i, cz * 9, seed + 167), rz = hash2(cx * 7, cz * 3 + i, seed + 173);
-      const x = X0 + rx * CELL, z = Z0 + rz * CELL;
-      const h = terrainHeight(sc, x, z);
-      if (h < 4) continue;
-      out.hay.push({ x, y: h + 1.1, z, sx: 2.2, sy: 2.2, sz: 2.2, rx: Math.PI / 2, ry: rz * 3, c: 0xd8b860 });
+      if (h < 0.3 || h > 400) continue;
+      const s = 0.9 + hash2(cx * 11 + i, cz * 5, seed + 191) * 2.4;
+      out.rock.push({ x, y: h + s * 0.12, z, sx: s, sy: s * 0.62, sz: s * 0.86, ry: hash2(i, cx, seed + 193) * 6.28, c: pick(ROCK_TINTS, hash2(i, cz, seed + 195) * 11) });
     }
   }
 }
