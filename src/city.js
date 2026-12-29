@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { clamp, hash2, fbm2, valueNoise2, smoothstep } from './noise.js';
+import { clamp, hash2, pFbm2, pNoise2, smoothstep } from './noise.js';
 import { terrainHeight } from './scenes.js';
 import { cityInfo, metroRiverMask } from './metropolis.js';
 import { genAlpineCell } from './alpine.js';
@@ -9,7 +9,7 @@ import { genOceanCell } from './ocean.js';
 import { genPlainsCell } from './plains.js';
 import { genHillsCell } from './hills.js';
 
-export const CELL = 260;
+export const CELL = 256;
 const ROAD_W = 26;      // 含两侧人行道
 
 /* ---------------- 贴图 ---------------- */
@@ -160,7 +160,7 @@ export function genCell(sc, cx, cz, out) {
   if (sc.id === 'ocean') { genOceanCell(sc, cx, cz, X0, Z0, h0, out); return; }
   if (sc.id === 'plains') { genPlainsCell(sc, cx, cz, X0, Z0, h0, out); return; }
   if (sc.id === 'hills') { genHillsCell(sc, cx, cz, X0, Z0, h0, out); return; }
-  const urban = sc.id === 'city' ? cityInfo(X0 + 130, Z0 + 130, seed) : null;
+  const urban = sc.id === 'city' ? cityInfo(X0 + CELL / 2, Z0 + CELL / 2, seed) : null;
   if (urban && urban.kind !== 'none') {
     genCityCell(sc, cx, cz, X0, Z0, urban, h0, out);
     return;
@@ -241,15 +241,15 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
   const seed = sc.seed;
   const gy = (px, pz) => terrainHeight(sc, px, pz);
 
-  // 路网: 每 130m 一条街 (四车道 + 人行道)
-  road(sc, X0 + 130, Z0, CELL, false, out, y);
-  road(sc, X0 + 130, Z0 + 130, CELL, false, out, y);
-  road(sc, X0, Z0 + 65, 104, true, out, y);
-  road(sc, X0, Z0 + 195, 104, true, out, y);
-  road(sc, X0 + 130, Z0 + 65, 104, true, out, y);
-  road(sc, X0 + 130, Z0 + 195, 104, true, out, y);
+  // 路网: 每 128m 一条街 (四车道 + 人行道)
+  road(sc, X0 + 128, Z0, CELL, false, out, y);
+  road(sc, X0 + 128, Z0 + 128, CELL, false, out, y);
+  road(sc, X0, Z0 + 64, 102, true, out, y);
+  road(sc, X0, Z0 + 192, 102, true, out, y);
+  road(sc, X0 + 128, Z0 + 64, 102, true, out, y);
+  road(sc, X0 + 128, Z0 + 192, 102, true, out, y);
 
-  const blocks = [[65, 65], [195, 65], [65, 195], [195, 195]];
+  const blocks = [[64, 64], [192, 64], [64, 192], [192, 192]];
   for (let bi = 0; bi < 4; bi++) {
     const [bx, bz] = blocks[bi];
     const bX = X0 + bx, bZ = Z0 + bz;
@@ -373,10 +373,10 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
 
   // 行道树 (沿本格两条横向街道与两条纵向街道)
   const treeP = urban.kind === 'core' ? 0.42 : urban.kind === 'urban' ? 0.62 : 0.58;
-  for (const rz of [0, 130]) {
+  for (const rz of [0, 128]) {
     for (let i = 0; i < 8; i++) {
       const tx = X0 + 18 + i * 32 + (hash2(cx * 3 + i, cz + rz, seed + 83) - 0.5) * 8;
-      if (Math.abs(tx - X0) < 18 || Math.abs(tx - (X0 + 130)) < 18 || Math.abs(tx - (X0 + 260)) < 18) continue;
+      if (Math.abs(tx - X0) < 18 || Math.abs(tx - (X0 + 128)) < 18 || Math.abs(tx - (X0 + 256)) < 18) continue;
       for (const side of [-1, 1]) {
         if (hash2(cx * 5 + i, cz * 7 + rz + side, seed + 89) > treeP) continue;
         const tz = Z0 + rz + side * 12.2;
@@ -386,8 +386,8 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
       }
     }
   }
-  for (const rx of [0, 130]) {
-    for (const seg of [65, 195]) {
+  for (const rx of [0, 128]) {
+    for (const seg of [64, 192]) {
       for (let i = 0; i < 3; i++) {
         const tz = Z0 + seg - 36 + i * 36 + (hash2(cx + i, cz * 3 + seg, seed + 95) - 0.5) * 8;
         for (const side of [-1, 1]) {
@@ -402,7 +402,7 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
   }
 
   // 路灯
-  for (const [lx, lz] of [[13, 13], [117, 117], [143, 143], [13, 143]]) {
+  for (const [lx, lz] of [[13, 13], [115, 115], [141, 141], [13, 141]]) {
     const lg = gy(X0 + lx, Z0 + lz);
     if (lg < y - 1.2) continue;
     out.lamp.push({ x: X0 + lx, y: lg + 3.6, z: Z0 + lz, sx: 1, sy: 7.2, sz: 1, ry: 0, c: 0x3a4048 });
@@ -414,7 +414,7 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
   for (let i = 0; i < nc; i++) {
     const vert = hash2(cx + i * 3, cz, seed + 113) > 0.5;
     const dir = hash2(cx, cz + i * 5, seed + 127) > 0.5 ? 1 : -1;
-    const roadIdx = hash2(i, cx + cz, seed + 131) > 0.5 ? 130 : 0;
+    const roadIdx = hash2(i, cx + cz, seed + 131) > 0.5 ? 128 : 0;
     const laneOff = dir * (hash2(i * 3, cz, seed + 133) > 0.5 ? 2.3 : 6.8);
     const lane = (vert ? X0 + roadIdx : Z0 + roadIdx) + laneOff;
     out.car.push({
@@ -429,18 +429,18 @@ function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
 function genNatureCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
   if (h0 > 0.95) return;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
   const gh = terrainHeight(sc, cxm, czm);
 
   // 林地斑块 (与地形着色中的 wood 因子一致)
-  const wood = fbm2(cxm * 0.0016, czm * 0.0016, seed + 421, 2);
+  const wood = pFbm2(cxm, czm, seed + 421, 0.0016, 2);
   const ff = smoothstep(0.48, 0.62, wood);
   if (gh > 4 && ff > 0.03) {
     const n = Math.round(ff * 58 * (sc.lod ?? 1));
     for (let i = 0; i < n; i++) {
       const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
       const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-      if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > 0.12 + 0.88 * smoothstep(0.30, 0.46, valueNoise2(tx * 0.0065, tz * 0.0065, seed + 147))) continue;
+      if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > 0.12 + 0.88 * smoothstep(0.30, 0.46, pNoise2(tx, tz, seed + 147, 0.0065))) continue;
       const r = hash2(i + cx * 3, cz * 5, seed + 101);
       const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
       if (r < 0.12) tree(sc, tx, tz, out, 'birch', 11 + r2 * 7);

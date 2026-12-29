@@ -6,6 +6,7 @@ import { World } from './world.js';
 import { Aircraft, LIVERIES } from './aircraft.js';
 import { Ambience } from './audio.js';
 import { PostFX } from './post.js';
+import { CITY_SPACING, CITY_Z0 } from './metropolis.js';
 
 const $ = id => document.getElementById(id);
 const CRUISE_SPEED = 40; // m/s ≈ 144 km/h · 舒缓巡航
@@ -59,7 +60,7 @@ const S = {
   seeds: { ...DEFAULT_SEEDS },
   progress: 0, offset: 0, alt: 560,
   heading: 0, bank: 0, pitchF: 0, throttle: 0.84, speed: CRUISE_SPEED,
-  introT: 0, flightSec: 0,
+  introT: 0, flightSec: 0, travel: 0,
   durationSec: 1800,
   daySpeed: 10,
   startHour: 10.5, solarH: 10.5,
@@ -205,8 +206,8 @@ function loadScene(id, keepProgress = false) {
   $('cloudOut').textContent = `${Math.round(S.cloudDensity * 100)}%`;
   if (!keepProgress) {
     S.progress = startAtOf(S.sc); S.offset = 0;
-    S.heading = 0; S.bank = 0; S.pitchF = 0; S.throttle = 0.86;
-    const g0 = world.groundAhead(S.progress, 0, 1600);
+    S.heading = 0; S.bank = 0; S.pitchF = 0; S.throttle = 0.86; S.travel = 0;
+    const g0 = world.groundAhead(S.progress, 0, 1600, 0);
     // 起飞点已在巡航高度附近: 开飞后自动爬升一小段即可到达巡航高度
     S.alt = Math.max(g0 + 200, S.cruiseAlt - 150);
     S.introT = 0; S.flightSec = 0; S.speed = 90;
@@ -239,11 +240,16 @@ function buildRibbon() {
   $('ribbonFill').style.background = grad;
   const ticks = [];
   if (sc.id === 'city') {
-    for (let k = -1; k < 12; k++) {
-      const cz = 7000 + k * 18000;
-      if (cz > 1500 && cz < total - 1500) ticks.push({ f: cz / total, label: '市中心' });
-      const mid = cz + 9000;
-      if (mid > 1500 && mid < total - 1500 && ticks.length < 7) ticks.push({ f: mid / total, label: '乡野' });
+    const start = startAtOf(sc);
+    const k0 = Math.floor((start - CITY_Z0) / CITY_SPACING) - 1;
+    const n = Math.ceil(total / CITY_SPACING) + 2;
+    for (let k = k0; k < k0 + n; k++) {
+      const cz = CITY_Z0 + k * CITY_SPACING;
+      for (const off of [0, CITY_SPACING / 2]) {
+        let d = cz + off - start;
+        d = ((d % total) + total) % total;
+        if (d > 1500 && d < total - 1500) ticks.push({ f: d / total, label: off === 0 ? '市中心' : '乡野' });
+      }
     }
   } else {
     (ZONE_TICKS[sc.id] || []).forEach((label, i) => ticks.push({ f: 0.16 + i * 0.22, label }));
@@ -263,7 +269,7 @@ function startFlight() {
   loadScene(S.sceneId, false);
   S.mode = 'flying';
   S.solarH = S.startHour;
-  S.speed = 31; S.throttle = 0.86; S.pitchF = 0.07;
+  S.speed = 31; S.throttle = 0.86; S.pitchF = 0.07; S.travel = 0;
   camYaw = 0; camRoll = 0;
   $('preflight').classList.add('hidden');
   $('arrival').classList.add('hidden');
@@ -282,7 +288,7 @@ function startFlight() {
 function enterPreflight() {
   S.mode = 'preflight';
   S.progress = startAtOf(S.sc); S.offset = 0;
-  S.heading = 0; S.bank = 0; S.pitchF = 0; S.speed = 90;
+  S.heading = 0; S.bank = 0; S.pitchF = 0; S.speed = 90; S.travel = 0;
   $('arrival').classList.add('hidden');
   $('preflight').classList.remove('hidden');
   $('topbar').classList.add('hidden');
@@ -297,8 +303,8 @@ function arrive() {
   $('arTitle').textContent = '飞行完成';
   $('arScene').textContent = `${S.sc.name} · ${S.sc.en}`;
   $('arTime').textContent = fmtDuration(S.flightSec);
-  $('arDist').textContent = `${Math.round(S.progress / 1000).toLocaleString()} km`;
-  $('arSpeed').textContent = `${Math.round(S.progress / Math.max(1, S.flightSec) * 3.6)} km/h`;
+  $('arDist').textContent = `${Math.round(S.travel / 1000).toLocaleString()} km`;
+  $('arSpeed').textContent = `${Math.round(S.travel / Math.max(1, S.flightSec) * 3.6)} km/h`;
   $('arClock').textContent = fmtClock(S.solarH);
   $('arrival').classList.remove('hidden');
   savePrefs();
@@ -319,14 +325,14 @@ function stepSim(dt) {
 
   if (S.mode === 'preflight') {
     S.progress += 90 * dt;
-    if (S.progress > 64000) S.progress = startAtOf(S.sc);
+    S.travel += 90 * dt;
     // 预览巡航: 沿航线柔和蛇形, 姿态与航迹一致; 高度随地形抬升并做阻尼, 避免雪山场景钻山或高度跳变
     const pt = S.elapsed;
     S.offset = Math.sin(pt * 0.04) * 520;
     const vx = Math.cos(pt * 0.04) * 520 * 0.04;
     S.heading = -Math.asin(clamp(vx / 90, -0.5, 0.5));
     S.bank = S.heading * 0.6;
-    const targetAlt = Math.max(S.cruiseAlt, world.groundAhead(S.progress, S.offset, 1600) + 220);
+    const targetAlt = Math.max(S.cruiseAlt, world.groundAhead(S.progress, S.offset, 1600, S.heading) + 220);
     S.alt += (targetAlt - S.alt) * (1 - Math.exp(-dt * 1.3));
     S.pitchF = clamp((targetAlt - S.alt) * 0.003, -0.10, 0.10);
     S.speed += (90 - S.speed) * (1 - Math.exp(-dt * 2));
@@ -349,14 +355,12 @@ function stepSim(dt) {
     if (inp.thrUp) S.throttle = clamp(S.throttle + 0.36 * dt, 0, 1);
     if (inp.thrDn) S.throttle = clamp(S.throttle - 0.36 * dt, 0, 1);
 
-    // ---- 滚转: 带惯性的副翼操纵; 松杆后自动改平并沿飞行指引柔和回线 ----
+    // ---- 滚转: 带惯性的副翼操纵; 松杆后自动改平, 不再干预航向 (自由探索) ----
     const MAX_BANK = 0.62; // ≈ 35.5°, 40m/s 时协调转弯角速度约 10°/s
     if (rollIn !== 0) {
       S.bank = clamp(S.bank + rollIn * 1.35 * dt, -MAX_BANK, MAX_BANK);
     } else {
-      const hT = -clamp(S.offset / 2800, -1, 1) * 0.42;
-      const assist = clamp((hT - S.heading) * 1.15, -0.42, 0.42);
-      S.bank += (assist - S.bank) * (1 - Math.exp(-dt * 1.8));
+      S.bank += (0 - S.bank) * (1 - Math.exp(-dt * 1.8));
     }
 
     // ---- 协调转弯: ω = g·tan(φ) / V ----
@@ -365,7 +369,7 @@ function stepSim(dt) {
 
     // ---- 俯仰: 升降舵 + 自动配平(松杆时按巡航/下降高度引导) ----
     const MAX_PITCH = 0.30; // ≈ 17°
-    const ground = world.groundAhead(S.progress, S.offset, 900);
+    const ground = world.groundAhead(S.progress, S.offset, 900, S.heading);
     let pitchTarget;
     if (pitchIn !== 0) {
       pitchTarget = pitchIn * MAX_PITCH;
@@ -393,7 +397,7 @@ function stepSim(dt) {
     // ---- 航迹积分 ----
     S.progress += S.speed * Math.cos(S.heading) * dt;
     S.offset += -S.speed * Math.sin(S.heading) * dt;
-    if (Math.abs(S.offset) > 9500) { S.offset = clamp(S.offset, -9500, 9500); S.heading *= 0.97; }
+    S.travel += S.speed * dt;
     S.alt += (S.speed * Math.sin(S.pitchF) - sink) * dt;
     S.alt = clamp(S.alt, ground + 110, 2650);
 
@@ -406,7 +410,7 @@ function stepSim(dt) {
   const pitchT = (noise1(t * 0.15, 23) - 0.5) * 0.032 * turb;
   const yawT = (noise1(t * 0.12, 37) - 0.5) * 0.028 * turb;
   const altJ = (noise1(t * 0.22, 51) - 0.5) * 7 * turb;
-  aircraft.group.position.set(S.offset, S.alt + altJ, 0);
+  aircraft.group.position.set(0, S.alt + altJ, 0);
   aircraft.group.rotation.set(S.pitchF + pitchT, S.heading + yawT, S.bank + rollT);
   aircraft.update(dt, clamp(S.speed / CRUISE_SPEED, 0.35, 1.4), sky.night);
 
@@ -423,7 +427,7 @@ function stepSim(dt) {
 
   const dir = sunDirFromHour(S.solarH);
   S.sunEl = Math.asin(clamp(dir[1], -1, 1)) * 180 / Math.PI;
-  shadowFocus.set(S.offset, world.groundAhead(S.progress, S.offset, 0), -250);
+  shadowFocus.set(0, world.groundAhead(S.progress, S.offset, 0, S.heading), -250);
   const palette = sky.update(dir, S.sunEl, camWorld, shadowFocus, S.sc, S.cloudDensity, S.elapsed);
   updateEnv(S.sunEl, S.elapsed);
   exposure = 1.0 + sky.night * 0.15;
@@ -432,7 +436,7 @@ function stepSim(dt) {
   world.update({
     progress: S.progress, offset: S.offset,
     dt, realT: t, night: sky.night, palette, sunDir: dir,
-    camPos: camWorld, sunEl: S.sunEl,
+    camPos: camWorld, sunEl: S.sunEl, heading: S.heading,
   });
 
   ambience.setFlight(clamp(S.speed / CRUISE_SPEED, 0.4, 1.5), S.alt / 2400);
@@ -447,18 +451,18 @@ function updateHUD(dt) {
   if (!S.sc) return;
   const timed = S.durationSec > 0;
   const total = timed ? S.durationSec * CRUISE_SPEED : 73200;
-  const f = timed ? clamp(S.flightSec / S.durationSec, 0, 1) : (S.progress % total) / total;
+  const f = timed ? clamp(S.flightSec / S.durationSec, 0, 1) : (S.travel % total) / total;
   const ph = S.mode === 'flying' || S.mode === 'paused' ? phaseInfo() : { name: '巡航', cls: '' };
   const badge = $('phaseBadge');
   badge.textContent = S.mode === 'arrived' ? '已抵达' : ph.name;
   badge.className = 'phase-badge ' + (S.mode === 'arrived' ? '' : ph.cls);
   $('ribbon').style.setProperty('--p', `${(f * 100).toFixed(2)}%`);
   $('ribbonPlane').style.left = `${(f * 100).toFixed(2)}%`;
-  $('hudProgress').textContent = timed ? `${(f * 100).toFixed(1)}%` : `${Math.round(S.progress / 1000)} km`;
+  $('hudProgress').textContent = timed ? `${(f * 100).toFixed(1)}%` : `${Math.round(S.travel / 1000)} km`;
   $('hudEta').textContent = S.mode === 'arrived' ? '已抵达' : timed ? `剩余 ${fmtDuration(S.durationSec - S.flightSec)}` : '不限时巡航';
   $('hudAlt').textContent = `${Math.round(S.alt)} m`;
   $('hudSpeed').textContent = `${Math.round(S.speed * 3.6)} km/h`;
-  $('hudDist').textContent = `${Math.round(S.progress / 1000).toLocaleString()} km`;
+  $('hudDist').textContent = `${Math.round(S.travel / 1000).toLocaleString()} km`;
   $('hudRemain').textContent = timed ? `${Math.max(0, Math.round((S.durationSec - S.flightSec) * CRUISE_SPEED / 1000)).toLocaleString()} km` : '—';
   $('hudElapsed').textContent = fmtDuration(S.flightSec);
   const clock = fmtClock(S.solarH);
@@ -469,9 +473,7 @@ function updateHUD(dt) {
   const gh = terrainHeight(S.sc, S.offset, S.progress);
   const zone = zoneLabel(S.sc, S.offset, S.progress, gh);
   $('topZone').textContent = zone;
-  let pos = `正飞越 <b>${zone}</b> · ${S.sc.name}`;
-  if (Math.abs(S.offset) > 400) pos += ` · 偏航 ${(Math.abs(S.offset) / 1000).toFixed(1)} km，松开自动回线`;
-  $('hudPos').innerHTML = pos;
+  $('hudPos').innerHTML = `正飞越 <b>${zone}</b> · ${S.sc.name}`;
 }
 
 /* ---------------- 主循环 ---------------- */

@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep } from './noise.js';
+import { clamp, lerp, smoothstep, wrapDelta } from './noise.js';
 import { scenicX, riverMask } from './scenic.js';
 import { alpineHeight, alpineColor, alpineRoadX, alpineRiverX, alpineLakeMask } from './alpine.js';
 import { snowHeight, snowColor, snowRiverX, snowLakeMask } from './snow.js';
@@ -22,7 +22,7 @@ export const SCENES = [
     desc: '雪峰环抱的冰川谷，云杉林海沿湖铺展，湖畔公路串起木屋与倒影。',
     tags: ['旗舰', '雪山', '镜湖', '林海', '公路'],
     startHour: 9.2, cloud: 0.42, snow: 0, water: 'lake', startAt: 3500,
-    waterDeep: 0x0a2d38, waterShallow: 0x1e5c62, fogTint: [0.73, 0.80, 0.86], fogFar: 35000, fogNear: 1600,
+    waterDeep: 0x0a2d38, waterShallow: 0x1e5c62, fogTint: [0.73, 0.80, 0.86], fogFar: 24000, fogNear: 1500,
     skyTint: [1, 1, 1], treeMix: 0.35,
     scatter: { r: 4700, ahead: 7800, back: 1600 }, hmapSpan: 20000,
     wave: { amp: 1.0, freq: 1.0, slopeMax: 0.34, foam: 0, shallow: 0.24 },
@@ -34,7 +34,7 @@ export const SCENES = [
     desc: '河流穿城而过，玻璃塔楼与坡顶住宅沿街铺展，河面倒映整条天际线。',
     tags: ['城市', '河流', '天际线', '晴'],
     startHour: 15.2, cloud: 0.42, snow: 0, water: 'river', startAt: 4300,
-    waterDeep: 0x123a48, waterShallow: 0x2c6c74, fogTint: [0.74, 0.80, 0.84], fogFar: 34000, fogNear: 1400,
+    waterDeep: 0x123a48, waterShallow: 0x2c6c74, fogTint: [0.74, 0.80, 0.84], fogFar: 22000, fogNear: 1350,
     skyTint: [1, 1, 1], treeMix: 0.8,
     scatter: { r: 6200, ahead: 9000, back: 2200 }, hmapSpan: 22000,
     wave: { amp: 0.85, freq: 1.05, slopeMax: 0.32, foam: 0, shallow: 0.28 },
@@ -46,7 +46,7 @@ export const SCENES = [
     desc: '雪峰连绵，积雪云杉林披着新雪，封冻的冰河与冰湖在山谷间延伸。',
     tags: ['雪山', '冰川', '降雪', '针叶林'],
     startHour: 13, cloud: 0.58, snow: 1, water: 'ice', startAt: 3600,
-    waterDeep: 0x7fa2b8, waterShallow: 0xcfe0e8, fogTint: [0.84, 0.88, 0.93], fogFar: 30000, fogNear: 1600,
+    waterDeep: 0x7fa2b8, waterShallow: 0xcfe0e8, fogTint: [0.84, 0.88, 0.93], fogFar: 22000, fogNear: 1500,
     skyTint: [0.95, 0.98, 1.03], treeMix: 0.05,
     scatter: { r: 4700, ahead: 7800, back: 1600 }, hmapSpan: 20000,
     wave: { amp: 0.5, freq: 1.0, slopeMax: 0.22, foam: 0, shallow: 0.18 },
@@ -58,7 +58,7 @@ export const SCENES = [
     desc: '无边的翡翠林海随丘陵起伏，公路在林间蜿蜒，湖链倒映晨光与树影。',
     tags: ['森林', '林海', '公路', '晨'],
     startHour: 9.2, cloud: 0.36, snow: 0, water: 'river', startAt: 3500,
-    waterDeep: 0x0e3a3d, waterShallow: 0x2a6f66, fogTint: [0.70, 0.79, 0.77], fogFar: 30000, fogNear: 1400,
+    waterDeep: 0x0e3a3d, waterShallow: 0x2a6f66, fogTint: [0.70, 0.79, 0.77], fogFar: 22000, fogNear: 1350,
     skyTint: [0.99, 1.01, 0.99], treeMix: 0.65,
     scatter: { r: 4800, ahead: 7800, back: 1600 }, hmapSpan: 20000,
     wave: { amp: 0.8, freq: 1.0, slopeMax: 0.30, foam: 0, shallow: 0.30 },
@@ -70,7 +70,7 @@ export const SCENES = [
     desc: '碧海之上群岛星罗棋布，白沙滩环抱椰林翠岛，灯塔与帆船点缀其间。',
     tags: ['海岛', '大洋', '沙滩', '灯塔'],
     startHour: 14.2, cloud: 0.5, snow: 0, water: 'ocean', startAt: 4600,
-    waterDeep: 0x0a3a58, waterShallow: 0x1fa3a0, fogTint: [0.74, 0.83, 0.88], fogFar: 46000, fogNear: 1800,
+    waterDeep: 0x0a3a58, waterShallow: 0x1fa3a0, fogTint: [0.74, 0.83, 0.88], fogFar: 26000, fogNear: 1700,
     skyTint: [1, 1.01, 1.02], treeMix: 0.85,
     scatter: { r: 6200, ahead: 9500, back: 2200 }, hmapSpan: 26000,
     wave: { amp: 1.25, freq: 0.74, slopeMax: 0.38, foam: 0.95, shallow: 0.82, glint: 0.42 },
@@ -82,7 +82,7 @@ export const SCENES = [
     desc: '麦田如拼布铺向天际，公路穿过沃野，谷仓与风车在金色日光里静静伫立。',
     tags: ['农田', '公路', '风车', '麦田'],
     startHour: 16.4, cloud: 0.40, snow: 0, water: 'river', startAt: 3600,
-    waterDeep: 0x1a444c, waterShallow: 0x356a72, fogTint: [0.82, 0.80, 0.72], fogFar: 36000, fogNear: 1600,
+    waterDeep: 0x1a444c, waterShallow: 0x356a72, fogTint: [0.82, 0.80, 0.72], fogFar: 24000, fogNear: 1500,
     skyTint: [1.02, 1, 0.96], treeMix: 0.5,
     scatter: { r: 5600, ahead: 8800, back: 2000 }, hmapSpan: 22000,
     wave: { amp: 0.75, freq: 1.05, slopeMax: 0.30, foam: 0, shallow: 0.26 },
@@ -94,7 +94,7 @@ export const SCENES = [
     desc: '起伏的草丘被夕阳染成暖金，镜面大湖倒映晚霞，公路环湖蜿蜒，风车缓缓转动。',
     tags: ['丘陵', '镜湖', '黄昏', '风车'],
     startHour: 18.8, cloud: 0.42, snow: 0, water: 'lake', startAt: 24000, lightBoost: 1.8, hemiBoost: 3.2,
-    waterDeep: 0x18354c, waterShallow: 0x2f5f70, fogTint: [0.84, 0.74, 0.64], fogFar: 34000, fogNear: 1600,
+    waterDeep: 0x18354c, waterShallow: 0x2f5f70, fogTint: [0.84, 0.74, 0.64], fogFar: 24000, fogNear: 1500,
     skyTint: [1.04, 0.97, 0.90], treeMix: 0.55,
     scatter: { r: 4700, ahead: 7800, back: 1600 }, hmapSpan: 20000,
     wave: { amp: 0.72, freq: 0.95, slopeMax: 0.28, foam: 0, shallow: 0.26 },
@@ -160,9 +160,9 @@ export function zoneLabel(sc, x, z, h) {
     if (h > 1180) return '雪峰之巅';
     if (h > 700) return '高山草甸';
     if (h > 180) return '云杉林带';
-    const dr = Math.abs(x - alpineRoadX(z, seed));
+    const dr = Math.abs(wrapDelta(x - alpineRoadX(z, seed)));
     if (dr < 240) return '湖畔公路';
-    if (Math.abs(x - rx) < 640 || lake > 0.4) return lake > 0.5 ? '镜湖之畔' : '冰川河谷';
+    if (Math.abs(wrapDelta(x - rx)) < 640 || lake > 0.4) return lake > 0.5 ? '镜湖之畔' : '冰川河谷';
     return '翠谷草甸';
   }
   if (sc.id === 'snow') {
@@ -177,8 +177,8 @@ export function zoneLabel(sc, x, z, h) {
     const lake = forestLakeMask(z, seed);
     if (h < 0.5) return lake > 0.5 ? '翡翠湖面' : '林间河面';
     if (h > 620) return '林海高地';
-    if (Math.abs(x - scenicX(z, seed)) < 180) return '林间公路';
-    if (Math.abs(x - forestRiverX(z, seed)) < 500 || lake > 0.35) return lake > 0.5 ? '翡翠湖畔' : '林间河谷';
+    if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 180) return '林间公路';
+    if (Math.abs(wrapDelta(x - forestRiverX(z, seed))) < 500 || lake > 0.35) return lake > 0.5 ? '翡翠湖畔' : '林间河谷';
     if (h > 200) return '密林山丘';
     return '翡翠林海';
   }
@@ -192,8 +192,8 @@ export function zoneLabel(sc, x, z, h) {
   if (sc.id === 'plains') {
     const lake = plainsLakeMask(z, seed);
     if (h < 0.5) return lake > 0.5 ? '平原湖塘' : '灌溉河渠';
-    if (Math.abs(x - scenicX(z, seed)) < 220) return '麦田公路';
-    if (Math.abs(x - plainsRiverX(z, seed)) < 260) return '河谷草带';
+    if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 220) return '麦田公路';
+    if (Math.abs(wrapDelta(x - plainsRiverX(z, seed))) < 260) return '河谷草带';
     if (h > 120) return '远丘牧场';
     return '金色麦田';
   }
@@ -206,7 +206,7 @@ export function zoneLabel(sc, x, z, h) {
     return h > 500 ? '远山山脊' : '乡野 · 牧场林地';
   }
   if (h < 0.5) return '镜湖水面';
-  if (Math.abs(x - scenicX(z, seed)) < 200) return '环湖公路';
+  if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 200) return '环湖公路';
   if (h > 380) return '丘陵高地';
   if (hillsLakeMask(z, seed) > 0.4) return '镜湖之畔';
   return '草丘谷地';

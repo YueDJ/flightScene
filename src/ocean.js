@@ -1,58 +1,65 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pNoise2, pFbm2, pRidged2, wrapDelta, wrapI, hash2 } from './noise.js';
 
 /* ============================================================
    蔚蓝大洋 (Ocean / Azure Ocean)
    群岛海域: 主岛锚点 + 噪声离岛, 白沙环礁 / 碧绿浅滩 / 火山岩丘 / 椰林丛林
    ============================================================ */
 
-const CELL = 260;
-const ANCHOR_P = 8600;
+const CELL = 256;
+const ANCHOR_P = 12288;
+const ANCHOR_N = 4;
+const ANCHOR_COUNT = ANCHOR_N * ANCHOR_N;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 export function oceanAnchor(k, seed) {
-  const cx = Math.sin(k * 2.37 + seed * 0.0017) * 2500 + (hash2(k, 1, seed + 5) - 0.5) * 700;
-  const cz = k * ANCHOR_P + 3800 + (hash2(k, 2, seed + 7) - 0.5) * 1400;
-  const r = 1500 + hash2(k, 3, seed + 9) * 1000;
+  const kk = wrapI(k, ANCHOR_COUNT);
+  const gx = kk % ANCHOR_N, gz = (kk / ANCHOR_N) | 0;
+  const cx = (gx + 0.5) * ANCHOR_P + (hash2(kk, 1, seed + 5) - 0.5) * 5000;
+  const cz = (gz + 0.5) * ANCHOR_P + (hash2(kk, 2, seed + 7) - 0.5) * 5000;
+  const r = 1400 + hash2(kk, 3, seed + 9) * 900;
   return { cx, cz, r };
 }
 
 /* 岛屿掩码 0..1 (0 = 外海) */
 function islandMask(x, z, seed) {
   let m = 0;
-  const isl = fbm2(x * 0.000115, z * 0.000115, seed + 999, 3);
+  const isl = pFbm2(x, z, seed + 999, 0.000115, 3);
   if (isl > 0.54) m = smoothstep(0.54, 0.78, isl);
-  const k0 = Math.round((z - 3800) / ANCHOR_P);
-  for (let k = k0 - 1; k <= k0 + 1; k++) {
-    const a = oceanAnchor(k, seed);
-    const dx = x - a.cx, dz = z - a.cz;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < a.r * a.r) {
-      const t = 1 - smoothstep(a.r * 0.28, a.r, Math.sqrt(d2));
-      if (t > m) m = t;
+  const gx0 = Math.floor(x / ANCHOR_P), gz0 = Math.floor(z / ANCHOR_P);
+  for (let dzs = -1; dzs <= 1; dzs++) {
+    for (let dxs = -1; dxs <= 1; dxs++) {
+      const k = wrapI(gz0 + dzs, ANCHOR_N) * ANCHOR_N + wrapI(gx0 + dxs, ANCHOR_N);
+      const a = oceanAnchor(k, seed);
+      const dx = wrapDelta(x - a.cx), dz = wrapDelta(z - a.cz);
+      const d2 = dx * dx + dz * dz;
+      if (d2 < a.r * a.r) {
+        const t = 1 - smoothstep(a.r * 0.28, a.r, Math.sqrt(d2));
+        if (t > m) m = t;
+      }
     }
   }
   return m;
 }
 
 export function oceanHeight(x, z, seed) {
-  const rough = (fbm2(x * 0.00045, z * 0.00045, seed + 149, 3) - 0.5) * 34;
+  const rough = (pFbm2(x, z, seed + 149, 0.00045, 3) - 0.5) * 34;
   const m = islandMask(x, z, seed);
   if (m < 0.001) return -58 + rough;
-  const ridge = ridged2(x * 0.00072, z * 0.00072, seed + 207, 3);
-  const mass = fbm2(x * 0.0012, z * 0.0012, seed + 211, 2) - 0.5;
+  const ridge = pRidged2(x, z, seed + 207, 0.00072, 3);
+  const mass = pFbm2(x, z, seed + 211, 0.0012, 2) - 0.5;
   const inland = smoothstep(0.56, 0.94, m);
   let h = -18 + m * 40;
   h += inland * (70 + Math.pow(ridge, 1.25) * 300 + mass * 60);
-  h += inland * (valueNoise2(x * 0.0032, z * 0.0032, seed + 219) - 0.5) * 10;
+  h += inland * (pNoise2(x, z, seed + 219, 0.0032) - 0.5) * 10;
   if (m < 0.30) h = lerp(-34 + rough * 0.4, h, m / 0.30);
   return h;
 }
 
 export function oceanColor(x, z, h, slope, seed, out) {
   const g = slope * 1.25;
-  const moist = valueNoise2(x * 0.0012, z * 0.0012, seed + 777);
-  const patch = fbm2(x * 0.0024, z * 0.0024, seed + 311, 2) - 0.5;
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
+  const moist = pNoise2(x, z, seed + 777, 0.0012);
+  const patch = pFbm2(x, z, seed + 311, 0.0024, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
   let r, gC, b;
   if (h < 0.3) {
     // 海床: 浅滩白沙 → 深水暗礁/海草, 透过清澈浅水呈现青绿
@@ -64,7 +71,7 @@ export function oceanColor(x, z, h, slope, seed, out) {
     gC = lerp(sandG, deepG, t) + patch * 0.06;
     b = lerp(sandB, deepB, t) + patch * 0.05;
     // 珊瑚 / 海草斑块
-    const reef = smoothstep(0.56, 0.76, fbm2(x * 0.0042, z * 0.0042, seed + 331, 2)) * smoothstep(1.0, 4.0, d) * (1 - smoothstep(10, 20, d));
+    const reef = smoothstep(0.56, 0.76, pFbm2(x, z, seed + 331, 0.0042, 2)) * smoothstep(1.0, 4.0, d) * (1 - smoothstep(10, 20, d));
     r = lerp(r, 0.34, reef * 0.65); gC = lerp(gC, 0.38, reef * 0.65); b = lerp(b, 0.28, reef * 0.65);
   } else if (h < 6.4) {
     // 白沙滩
@@ -86,7 +93,7 @@ export function oceanColor(x, z, h, slope, seed, out) {
     const rk = 0.30 + patch * 0.12 + (moist - 0.5) * 0.08;
     r = lerp(r, rk * 1.04, rock); gC = lerp(gC, rk * 0.98, rock); b = lerp(b, rk * 0.92, rock);
   }
-  const shade = 0.90 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.20;
+  const shade = 0.90 + pNoise2(x, z, seed + 5, 0.004) * 0.20;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -104,7 +111,7 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genOceanCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
   const ch = oceanHeight(cxm, czm, seed);
   if (ch < -6) return; // 深海外海不散布
   const gx = (oceanHeight(cxm + 42, czm, seed) - oceanHeight(cxm - 42, czm, seed)) / 84;
@@ -113,7 +120,7 @@ export function genOceanCell(sc, cx, cz, X0, Z0, h0, out) {
 
   // 椰林: 沿海岸与低地带状分布
   if (ch > 2.0 && ch < 32 && g < 0.3) {
-    const ns = valueNoise2(cxm * 0.004, czm * 0.004, seed + 141) * 0.6 + valueNoise2(cxm * 0.011, czm * 0.011, seed + 142) * 0.4;
+    const ns = pNoise2(cxm, czm, seed + 141, 0.004) * 0.6 + pNoise2(cxm, czm, seed + 142, 0.011) * 0.4;
     const ff = smoothstep(0.26, 0.46, ns);
     if (ff > 0.02) {
       const n = Math.round(ff * 64 * (sc.lod ?? 1));
@@ -132,14 +139,14 @@ export function genOceanCell(sc, cx, cz, X0, Z0, h0, out) {
 
   // 岛内丛林阔叶林
   if (ch > 9 && ch < 420 && g < 0.62) {
-    const ns = valueNoise2(cxm * 0.0028, czm * 0.0028, seed + 151) * 0.6 + valueNoise2(cxm * 0.0075, czm * 0.0075, seed + 152) * 0.4;
+    const ns = pNoise2(cxm, czm, seed + 151, 0.0028) * 0.6 + pNoise2(cxm, czm, seed + 152, 0.0075) * 0.4;
     const ff = smoothstep(0.28, 0.46, ns) * (1 - smoothstep(0.55, 0.78, g));
     if (ff > 0.02) {
       const n = Math.round(ff * 92 * (sc.lod ?? 1));
       for (let i = 0; i < n; i++) {
         const rx = hash2(cx * 11 + i, cz * 15, seed + 83), rz = hash2(cx * 17, cz * 21 + i, seed + 97);
         const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-        const clump = valueNoise2(tx * 0.006, tz * 0.006, seed + 147);
+        const clump = pNoise2(tx, tz, seed + 147, 0.006);
         if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > 0.10 + 0.9 * smoothstep(0.32, 0.46, clump)) continue;
         const gh = oceanHeight(tx, tz, seed);
         if (gh < 7 || gh > 420) continue;
@@ -227,15 +234,18 @@ export function oceanProps(sc, k) {
       }
     }
   }
-  // 帆船: 在岛周浅水区找 2 个泊位
-  for (let j = 0; j < 14 && boats.length < 2; j++) {
-    const ang = hash2(k * 3 + j, 5, seed + 883) * 6.283;
-    const rr = a.r * (0.82 + hash2(k + j, 9, seed + 885) * 0.55);
-    const x = a.cx + Math.cos(ang) * rr, z = a.cz + Math.sin(ang) * rr;
-    const h = oceanHeight(x, z, seed);
-    if (h < -2.5 && h > -16) {
-      if (boats.every(b => Math.hypot(b.x - x, b.z - z) > 260)) {
-        boats.push({ x, z, yaw: hash2(j, k, seed + 887) * 1.4 - 0.7 });
+  // 帆船: 优先岛周浅水区, 找不到则逐环外扩到近海, 保证每座岛都有帆船
+  for (let ring = 0; ring < 4 && boats.length < 2; ring++) {
+    for (let j = 0; j < 16 && boats.length < 2; j++) {
+      const ang = hash2(k * 3 + j + ring * 17, 5, seed + 883) * 6.283;
+      const rr = a.r * (0.82 + ring * 0.5 + hash2(k + j, 9 + ring, seed + 885) * 0.55);
+      const x = a.cx + Math.cos(ang) * rr, z = a.cz + Math.sin(ang) * rr;
+      const h = oceanHeight(x, z, seed);
+      const deepOK = ring < 2 ? h < -2.0 && h > -22 : h < -1.0 && h > -70;
+      if (deepOK) {
+        if (boats.every(b => Math.hypot(b.x - x, b.z - z) > 260)) {
+          boats.push({ x, z, yaw: hash2(j, k, seed + 887) * 1.4 - 0.7 });
+        }
       }
     }
   }

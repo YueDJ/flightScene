@@ -1,25 +1,26 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 
 /* ============================================================
    雪岭冰川 (Snow / Frozen Peaks)
    冰川 U 形谷 + 冰封湖链 + 险峻雪峰岩壁 + 积雪针叶林 + 山谷木屋
+   所有函数对 x/z 周期 (WORLD_P) 连续
    ============================================================ */
 
-const CELL = 260;
+const CELL = 256;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 /* ---------------- 谷地 / 冰湖链 中心线 ---------------- */
 function valleyCore(z, seed) {
-  const vx = Math.sin(z * 0.000105 + seed * 0.0006) * 430
-    + Math.sin(z * 0.00029 + seed * 0.0011 + 2.1) * 160
-    + (valueNoise2(z * 0.00085, 2.7, seed + 611) - 0.5) * 130;
-  const ln = valueNoise2(z * 0.00017, 4.5, seed + 620)
-    + (valueNoise2(z * 0.00052, 1.5, seed + 621) - 0.5) * 0.20;
+  const vx = pSin(z, 0.000105, seed * 0.0006) * 430
+    + pSin(z, 0.00029, seed * 0.0011 + 2.1) * 160
+    + (pNoise1(z, 0.00085, seed + 611) - 0.5) * 130;
+  const ln = pNoise1(z, 0.00017, seed + 620)
+    + (pNoise1(z, 0.00052, seed + 621) - 0.5) * 0.20;
   const lake = smoothstep(0.48, 0.64, ln);
-  const rx = vx + Math.sin(z * 0.0010 + seed * 0.004) * 55 + Math.sin(z * 0.0025 + 0.4) * 24;
+  const rx = vx + pSin(z, 0.0010, seed * 0.004) * 55 + pSin(z, 0.0025, 0.4) * 24;
   const rHalf = Math.max(20, 30 + lake * 430
-    + (valueNoise2(z * 0.0021, 1.2, seed + 650) - 0.5) * 26
-    + (valueNoise2(z * 0.00068, 3.7, seed + 651) - 0.5) * 30);
+    + (pNoise1(z, 0.0021, seed + 650) - 0.5) * 26
+    + (pNoise1(z, 0.00068, seed + 651) - 0.5) * 30);
   return { vx, rx, lake, rHalf };
 }
 export const snowRiverX = (z, seed) => valleyCore(z, seed).rx;
@@ -28,33 +29,33 @@ export const snowLakeMask = (z, seed) => valleyCore(z, seed).lake;
 /* ---------------- 地形高度 ---------------- */
 export function snowHeight(x, z, seed) {
   const p = valleyCore(z, seed);
-  const dx = x - p.vx;
+  const dx = wrapDelta(x - p.vx);
   const ad = Math.abs(dx);
-  const widthN = valueNoise2(z * 0.00031, dx >= 0 ? 2.2 : 6.8, seed + 640);
+  const widthN = pNoise2(x, z, seed + 640, 0.00031);
   const w = 960 + widthN * 480;
-  let h = 12 + (fbm2(x * 0.0011, z * 0.0011, seed + 31, 2) - 0.5) * 26;
+  let h = 12 + (pFbm2(x, z, seed + 31, 0.0011, 2) - 0.5) * 26;
 
   // 谷坡
   const t1 = smoothstep(w, w + 900, ad);
   if (t1 > 0) {
-    const low = ridged2(x * 0.00058, z * 0.00058, seed + 71, 2);
-    const roll = (valueNoise2(x * 0.0026, z * 0.0026, seed + 93) - 0.5) * 26;
+    const low = pRidged2(x, z, seed + 71, 0.00058, 2);
+    const roll = (pNoise2(x, z, seed + 93, 0.0026) - 0.5) * 26;
     h += t1 * (70 + low * 190 + roll);
   }
   // 主山体: 更险峻, 峰顶可达 ~2300m
   const t2 = smoothstep(w + 420, w + 3300, ad);
   if (t2 > 0) {
-    const r1 = ridged2(x * 0.00016, z * 0.00016, seed + 83, 4);
-    const r2 = ridged2(x * 0.00055 + 11.3, z * 0.00055 - 3.2, seed + 87, 3);
-    const r3 = ridged2(x * 0.0016 + 3.3, z * 0.0016 + 6.9, seed + 89, 2);
-    const r4 = ridged2(x * 0.0036 + 1.7, z * 0.0036 + 8.4, seed + 95, 2);
-    const mass = fbm2(x * 0.000082, z * 0.000082, seed + 57, 3);
+    const r1 = pRidged2(x, z, seed + 83, 0.00016, 4);
+    const r2 = pRidged2(x, z, seed + 87, 0.00055, 3);
+    const r3 = pRidged2(x, z, seed + 89, 0.0016, 2);
+    const r4 = pRidged2(x, z, seed + 95, 0.0036, 2);
+    const mass = pFbm2(x, z, seed + 57, 0.000082, 3);
     const peak = 360 + Math.pow(r1, 1.24) * 1480 + r2 * 220 + r3 * 96 + r4 * 130 + mass * 620;
     h += Math.pow(t2, 0.9) * peak;
-    h += t2 * (fbm2(x * 0.004, z * 0.004, seed + 91, 2) - 0.5) * 34;
+    h += t2 * (pFbm2(x, z, seed + 91, 0.004, 2) - 0.5) * 34;
   }
   // 冰河 / 冰湖盆下切
-  const rd = Math.abs(x - p.rx);
+  const rd = Math.abs(wrapDelta(x - p.rx));
   if (rd < p.rHalf + 64) {
     const ch = 1 - smoothstep(p.rHalf * 0.45, p.rHalf + 56, rd);
     if (ch > 0) {
@@ -68,8 +69,8 @@ export function snowHeight(x, z, seed) {
 /* ---------------- 森林分布因子 ---------------- */
 export function snowForestFactor(x, z, h, g, seed) {
   if (h < 5 || h > 780) return 0;
-  const ns = valueNoise2(x * 0.0010, z * 0.0010, seed + 141) * 0.65
-    + valueNoise2(x * 0.0027, z * 0.0027, seed + 142) * 0.35;
+  const ns = pNoise2(x, z, seed + 141, 0.0010) * 0.65
+    + pNoise2(x, z, seed + 142, 0.0027) * 0.35;
   const clear = smoothstep(0.30, 0.44, ns);
   const band = smoothstep(5, 22, h) * (1 - smoothstep(560, 780, h));
   const steep = 1 - smoothstep(0.60, 0.95, g);
@@ -79,10 +80,10 @@ export function snowForestFactor(x, z, h, g, seed) {
 /* ---------------- 顶点基色 (线性空间) ---------------- */
 export function snowColor(x, z, h, slope, seed, out) {
   const g = slope * 1.25;
-  const moist = valueNoise2(x * 0.0011, z * 0.0011, seed + 777);
-  const patch = fbm2(x * 0.0022, z * 0.0022, seed + 311, 2) - 0.5;
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
-  const drift = fbm2(x * 0.0009, z * 0.0045, seed + 317, 2) - 0.5;
+  const moist = pNoise2(x, z, seed + 777, 0.0011);
+  const patch = pFbm2(x, z, seed + 311, 0.0022, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
+  const drift = pFbm2(x, z, seed + 317, 0.0009, 2, 0.0045) - 0.5;
   let r, gC, b;
   if (h < 0.4) {
     // 冰下河床
@@ -93,7 +94,7 @@ export function snowColor(x, z, h, slope, seed, out) {
     gC = lerp(0.89, 0.93, sh) + patch * 0.028 + drift * 0.045 + fine * 0.018;
     b = lerp(0.95, 0.96, sh) + patch * 0.020 + drift * 0.025 + fine * 0.014;
     // 雪薄处微露枯草苔
-    const thin = smoothstep(0.63, 0.80, fbm2(x * 0.0016, z * 0.0016, seed + 419, 2));
+    const thin = smoothstep(0.63, 0.80, pFbm2(x, z, seed + 419, 0.0016, 2));
     r = lerp(r, 0.62, thin * 0.32); gC = lerp(gC, 0.64, thin * 0.32); b = lerp(b, 0.60, thin * 0.32);
     // 林下积雪略暗偏蓝
     const ff = snowForestFactor(x, z, h, g, seed) * 0.85;
@@ -105,7 +106,7 @@ export function snowColor(x, z, h, slope, seed, out) {
     const rk = 0.30 + patch * 0.12 + (moist - 0.5) * 0.10;
     r = lerp(r, rk * 1.02, rock); gC = lerp(gC, rk * 1.0, rock); b = lerp(b, rk * 1.06, rock);
   }
-  const shade = 0.90 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.18;
+  const shade = 0.90 + pNoise2(x, z, seed + 5, 0.004) * 0.18;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -122,7 +123,7 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genSnowCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
   const ch = snowHeight(cxm, czm, seed);
   const gx = (snowHeight(cxm + 42, czm, seed) - snowHeight(cxm - 42, czm, seed)) / 84;
   const gz = (snowHeight(cxm, czm + 42, seed) - snowHeight(cxm, czm - 42, seed)) / 84;
@@ -136,7 +137,7 @@ export function genSnowCell(sc, cx, cz, X0, Z0, h0, out) {
       for (let i = 0; i < n; i++) {
         const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
         const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-        const clump = valueNoise2(tx * 0.0066, tz * 0.0066, seed + 147);
+        const clump = pNoise2(tx, tz, seed + 147, 0.0066);
         const keep = 0.08 + 0.95 * smoothstep(0.32, 0.46, clump);
         if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > keep) continue;
         const gh = snowHeight(tx, tz, seed);

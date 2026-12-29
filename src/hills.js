@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 import { scenicX } from './scenic.js';
 
 /* ============================================================
@@ -6,20 +6,20 @@ import { scenicX } from './scenic.js';
    连绵草丘 + 镜面大湖与湖心小岛 + 树丛 + 湖畔公路 + 风车与农舍
    ============================================================ */
 
-const CELL = 260;
+const CELL = 256;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 function valleyCore(z, seed) {
-  const vx = Math.sin(z * 0.00011 + seed * 0.0006) * 480
-    + Math.sin(z * 0.00030 + seed * 0.0012 + 0.8) * 170
-    + (valueNoise2(z * 0.00085, 2.7, seed + 811) - 0.5) * 130;
-  const ln = valueNoise2(z * 0.00016, 2.2, seed + 820)
-    + (valueNoise2(z * 0.00048, 5.1, seed + 821) - 0.5) * 0.18;
+  const vx = pSin(z, 0.00011, seed * 0.0006) * 480
+    + pSin(z, 0.00030, seed * 0.0012 + 0.8) * 170
+    + (pNoise1(z, 0.00085, seed + 811) - 0.5) * 130;
+  const ln = pNoise1(z, 0.00016, seed + 820)
+    + (pNoise1(z, 0.00048, seed + 821) - 0.5) * 0.18;
   const lake = smoothstep(0.41, 0.55, ln);
-  const rx = vx + Math.sin(z * 0.00105 + seed * 0.004) * 52 + Math.sin(z * 0.0026 + 0.6) * 24;
+  const rx = vx + pSin(z, 0.00105, seed * 0.004) * 52 + pSin(z, 0.0026, 0.6) * 24;
   const rHalf = Math.max(22, 34 + lake * 640
-    + (valueNoise2(z * 0.0020, 2.7, seed + 850) - 0.5) * 44
-    + (valueNoise2(z * 0.00065, 4.1, seed + 851) - 0.5) * 46);
+    + (pNoise1(z, 0.0020, seed + 850) - 0.5) * 44
+    + (pNoise1(z, 0.00065, seed + 851) - 0.5) * 46);
   return { vx, rx, lake, rHalf };
 }
 export const hillsRiverX = (z, seed) => valleyCore(z, seed).rx;
@@ -28,22 +28,22 @@ export const hillsWaterHalf = (z, seed) => valleyCore(z, seed).rHalf;
 
 export function hillsHeight(x, z, seed) {
   const p = valleyCore(z, seed);
-  const dx = x - p.vx;
+  const dx = wrapDelta(x - p.vx);
   const ad = Math.abs(dx);
-  const widthN = valueNoise2(z * 0.00030, dx >= 0 ? 1.4 : 5.9, seed + 840);
+  const widthN = pNoise2(x, z, seed + 840, 0.00030);
   const w = 1000 + widthN * 520;
-  let h = 14 + (fbm2(x * 0.0011, z * 0.0011, seed + 31, 2) - 0.5) * 28;
+  let h = 14 + (pFbm2(x, z, seed + 31, 0.0011, 2) - 0.5) * 28;
 
   // 连绵草丘: 起伏更饱满, 近谷处缓缓抬升
   const t1 = smoothstep(w * 0.62, w + 1350, ad);
   if (t1 > 0) {
-    const roll = fbm2(x * 0.00042, z * 0.00042, seed + 53, 4);
-    const ridge = ridged2(x * 0.00052, z * 0.00052, seed + 71, 3);
-    const fine = (valueNoise2(x * 0.0024, z * 0.0024, seed + 93) - 0.5) * 20;
+    const roll = pFbm2(x, z, seed + 53, 0.00042, 4);
+    const ridge = pRidged2(x, z, seed + 71, 0.00052, 3);
+    const fine = (pNoise2(x, z, seed + 93, 0.0024) - 0.5) * 20;
     h += t1 * (74 + roll * 520 + Math.pow(ridge, 1.35) * 300 + fine);
   }
   // 湖盆 / 河道下切
-  const rd = Math.abs(x - p.rx);
+  const rd = Math.abs(wrapDelta(x - p.rx));
   if (rd < p.rHalf + 70) {
     const ch = 1 - smoothstep(p.rHalf * 0.45, p.rHalf + 62, rd);
     if (ch > 0) {
@@ -53,8 +53,8 @@ export function hillsHeight(x, z, seed) {
   }
   // 湖心小岛
   if (h < -1.5) {
-    const isl = valueNoise2(x * 0.0031, z * 0.0031, seed + 877) * 0.65
-      + valueNoise2(x * 0.0072, z * 0.0072, seed + 878) * 0.35;
+    const isl = pNoise2(x, z, seed + 877, 0.0031) * 0.65
+      + pNoise2(x, z, seed + 878, 0.0072) * 0.35;
     const t = smoothstep(0.74, 0.86, isl);
     if (t > 0) h = Math.max(h, lerp(-1.5, 9, t));
   }
@@ -64,8 +64,8 @@ export function hillsHeight(x, z, seed) {
 /* 树丛分布因子 (团簇状, 大片开阔草坡之间点缀树林) */
 export function hillsGroveFactor(x, z, h, g, seed) {
   if (h < 5.5 || h > 760) return 0;
-  const ns = valueNoise2(x * 0.00095, z * 0.00095, seed + 141) * 0.60
-    + valueNoise2(x * 0.0024, z * 0.0024, seed + 142) * 0.40;
+  const ns = pNoise2(x, z, seed + 141, 0.00095) * 0.60
+    + pNoise2(x, z, seed + 142, 0.0024) * 0.40;
   const clump = smoothstep(0.60, 0.73, ns);
   const band = smoothstep(5.5, 15, h) * (1 - smoothstep(600, 760, h));
   const steep = 1 - smoothstep(0.58, 0.92, g);
@@ -74,16 +74,16 @@ export function hillsGroveFactor(x, z, h, g, seed) {
 
 export function hillsColor(x, z, h, slope, seed, out) {
   const g = slope * 1.25;
-  const moist = valueNoise2(x * 0.0011, z * 0.0011, seed + 777);
-  const patch = fbm2(x * 0.0022, z * 0.0022, seed + 311, 2) - 0.5;
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
+  const moist = pNoise2(x, z, seed + 777, 0.0011);
+  const patch = pFbm2(x, z, seed + 311, 0.0022, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
   let r, gC, b;
   if (h < 0.4) {
     r = 0.10 + fine * 0.03; gC = 0.15 + fine * 0.03; b = 0.13 + fine * 0.02;
   } else {
     const dry = smoothstep(0.38, 0.74, moist);
     const crest = smoothstep(150, 560, h);
-    const macro = valueNoise2(x * 0.00060, z * 0.00060, seed + 317) - 0.5;
+    const macro = pNoise2(x, z, seed + 317, 0.00060) - 0.5;
     // 草坡: 嫩绿 ↔ 暖干草金
     r = lerp(0.255, 0.405, dry) + patch * 0.075 + macro * 0.07 + fine * 0.026 + crest * 0.055;
     gC = lerp(0.355, 0.375, dry) + patch * 0.08 + macro * 0.062 + fine * 0.030 + crest * 0.03;
@@ -109,7 +109,7 @@ export function hillsColor(x, z, h, slope, seed, out) {
     const rk = 0.35 + patch * 0.13 + (moist - 0.5) * 0.10;
     r = lerp(r, rk * 0.98, rock); gC = lerp(gC, rk, rock); b = lerp(b, rk * 0.96, rock);
   }
-  const shade = 0.88 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.22;
+  const shade = 0.88 + pNoise2(x, z, seed + 5, 0.004) * 0.22;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -128,11 +128,11 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
 
   // 公路车辆
   const roadM = scenicX(czm, seed);
-  if (roadM > X0 - 260 && roadM < X0 + CELL + 260 && hash2(cx, cz, seed + 211) > 0.44) {
+  if (Math.abs(wrapDelta(cxm - roadM)) < CELL / 2 + 250 && hash2(cx, cz, seed + 211) > 0.44) {
     const nc = 1 + (hash2(cx, cz, seed + 213) > 0.74 ? 1 : 0);
     for (let i = 0; i < nc; i++) {
       out.car.push({
@@ -157,12 +157,12 @@ export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
       for (let i = 0; i < n; i++) {
         const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
         const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-        const clump = valueNoise2(tx * 0.0065, tz * 0.0065, seed + 147);
+        const clump = pNoise2(tx, tz, seed + 147, 0.0065);
         const keep = 0.10 + 0.94 * smoothstep(0.30, 0.45, clump);
         if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > keep) continue;
         const gh = hillsHeight(tx, tz, seed);
         if (gh < 4.5 || gh > 720) continue;
-        if (Math.abs(tx - scenicX(tz, seed)) < 17) continue;
+        if (Math.abs(wrapDelta(tx - scenicX(tz, seed))) < 17) continue;
         const r = hash2(i + cx * 3, cz * 5, seed + 101);
         const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
         const gy = gh - 0.25;
@@ -182,7 +182,7 @@ export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
       // 开阔草坡上的孤树
       const tx = X0 + hash2(cx * 7, cz * 11, seed + 175) * CELL;
       const tz = Z0 + hash2(cx * 13, cz * 5, seed + 177) * CELL;
-      if (Math.abs(tx - scenicX(tz, seed)) > 18) {
+      if (Math.abs(wrapDelta(tx - scenicX(tz, seed))) > 18) {
         const gh = hillsHeight(tx, tz, seed);
         if (gh > 9 && gh < 520) {
           const r2 = hash2(cx, cz, seed + 179);
@@ -200,7 +200,7 @@ export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
     for (let i = 0; i < nb; i++) {
       const rx = hash2(cx * 17 + i, cz * 19, seed + 163), rz = hash2(cx * 23, cz * 29 + i, seed + 167);
       const x = X0 + rx * CELL, z = Z0 + rz * CELL;
-      if (Math.abs(x - scenicX(z, seed)) < 12) continue;
+      if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 12) continue;
       const h = hillsHeight(x, z, seed);
       if (h < 0.25 || h > 400) continue;
       const wet = h < 2.4;
@@ -220,7 +220,7 @@ export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
       const side = hash2(cx + i, cz * 3, seed + 617) > 0.5 ? 1 : -1;
       const wc = valleyCore(zz, seed);
       const tx = wc.rx + side * (wc.rHalf + 80 + hash2(cx + i * 3, cz, seed + 619) * 220);
-      if (Math.abs(tx - scenicX(zz, seed)) < 22) continue;
+      if (Math.abs(wrapDelta(tx - scenicX(zz, seed))) < 22) continue;
       const th = hillsHeight(tx, zz, seed);
       if (th < 5.5 || th > 95) continue;
       const w = 8.5 + hash2(i, cx * 3, seed + 623) * 4.5;

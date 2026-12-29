@@ -1,27 +1,27 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 
 /* ============================================================
    旗舰自然场景 · 雪峰镜湖 (Alpine)
    冰川 U 形谷 + 湖链河流 + 雪峰岩壁 + 云杉/落叶松/白桦林海 + 湖畔公路
-   所有函数只依赖 (x, z, seed), 供地形、水体、散布、着色器共享
+   所有函数只依赖 (x, z, seed) 且对 x/z 周期 (WORLD_P) 连续, 供地形、水体、散布、着色器共享
    ============================================================ */
 
 export const ALPINE_SNOWLINE = 1120;
-const CELL = 260;
+const CELL = 256;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
-/* ---------------- 谷地 / 湖链 / 道路 中心线 ---------------- */
+/* ---------------- 谷地 / 湖链 / 道路 中心线 (周期) ---------------- */
 function valleyCore(z, seed) {
-  const vx = Math.sin(z * 0.000115 + seed * 0.0007) * 460
-    + Math.sin(z * 0.00031 + seed * 0.0013 + 1.1) * 170
-    + (valueNoise2(z * 0.0009, 3.7, seed + 911) - 0.5) * 140;
-  const ln = valueNoise2(z * 0.00019, 1.5, seed + 920)
-    + (valueNoise2(z * 0.00057, 5.5, seed + 921) - 0.5) * 0.18;
+  const vx = pSin(z, 0.000115, seed * 0.0007) * 460
+    + pSin(z, 0.00031, seed * 0.0013 + 1.1) * 170
+    + (pNoise1(z, 0.0009, seed + 911) - 0.5) * 140;
+  const ln = pNoise1(z, 0.00019, seed + 920)
+    + (pNoise1(z, 0.00057, seed + 921) - 0.5) * 0.18;
   const lake = smoothstep(0.50, 0.66, ln);
-  const rx = vx + Math.sin(z * 0.0011 + seed * 0.004) * 60 + Math.sin(z * 0.0027 + 0.7) * 26;
+  const rx = vx + pSin(z, 0.0011, seed * 0.004) * 60 + pSin(z, 0.0027, 0.7) * 26;
   const rHalf = Math.max(22, 32 + lake * 470
-    + (valueNoise2(z * 0.0023, 2.2, seed + 950) - 0.5) * 30
-    + (valueNoise2(z * 0.00072, 4.7, seed + 951) - 0.5) * 34);
+    + (pNoise1(z, 0.0023, seed + 950) - 0.5) * 30
+    + (pNoise1(z, 0.00072, seed + 951) - 0.5) * 34);
   return { vx, rx, lake, rHalf };
 }
 
@@ -32,43 +32,43 @@ export function alpineRiverX(z, seed) { return valleyCore(z, seed).rx; }
 export function alpineRoadX(z, seed) {
   const p = valleyCore(z, seed);
   return p.rx + 190 + p.lake * 520
-    + Math.sin(z * 0.00083 + 0.6) * 45
-    + (valueNoise2(z * 0.0005, 9.1, seed + 960) - 0.5) * 90;
+    + pSin(z, 0.00083, 0.6) * 45
+    + (pNoise1(z, 0.0005, seed + 960) - 0.5) * 90;
 }
 
 /* ---------------- 地形高度 ---------------- */
 export function alpineHeight(x, z, seed) {
   const p = valleyCore(z, seed);
-  const dx = x - p.vx;
+  const dx = wrapDelta(x - p.vx);
   const ad = Math.abs(dx);
-  const widthN = valueNoise2(z * 0.00033, dx >= 0 ? 1.7 : 7.3, seed + 940);
+  const widthN = pNoise2(x, z, seed + 940, 0.00033);
   const w = 1080 + widthN * 540;
 
-  const fbmL = fbm2(x * 0.0011, z * 0.0011, seed + 31, 2);
+  const fbmL = pFbm2(x, z, seed + 31, 0.0011, 2);
   let h = 15 + (fbmL - 0.5) * 30;
 
   // 谷坡台地 (草甸/森林缓坡)
   const t1 = smoothstep(w, w + 950, ad);
   if (t1 > 0) {
-    const low = ridged2(x * 0.00062, z * 0.00062, seed + 71, 2);
-    const roll = (valueNoise2(x * 0.0026, z * 0.0026, seed + 93) - 0.5) * 24;
+    const low = pRidged2(x, z, seed + 71, 0.00062, 2);
+    const roll = (pNoise2(x, z, seed + 93, 0.0026) - 0.5) * 24;
     h += t1 * (55 + low * 170 + roll);
   }
   // 主山体: 尖脊 + 次级脊 + 岩壁沟壑 + 大尺度山块
   const t2 = smoothstep(w + 500, w + 3600, ad);
   if (t2 > 0) {
-    const r1 = ridged2(x * 0.000165, z * 0.000165, seed + 83, 4);
-    const r2 = ridged2(x * 0.00057 + 13.1, z * 0.00057 - 4.2, seed + 87, 3);
-    const r3 = ridged2(x * 0.0017 + 4.3, z * 0.0017 + 7.9, seed + 89, 2);
-    const r4 = ridged2(x * 0.0038 + 2.7, z * 0.0038 + 9.4, seed + 95, 2);
-    const mass = fbm2(x * 0.000085, z * 0.000085, seed + 57, 3);
+    const r1 = pRidged2(x, z, seed + 83, 0.000165, 4);
+    const r2 = pRidged2(x, z, seed + 87, 0.00057, 3);
+    const r3 = pRidged2(x, z, seed + 89, 0.0017, 2);
+    const r4 = pRidged2(x, z, seed + 95, 0.0038, 2);
+    const mass = pFbm2(x, z, seed + 57, 0.000085, 3);
     const peak = 330 + Math.pow(r1, 1.28) * 1380 + r2 * 190 + r3 * 92 + r4 * 128 + mass * 560;
     h += Math.pow(t2, 0.92) * peak;
     // 岩壁碎岩起伏 (~250m 尺度)
-    h += t2 * (fbm2(x * 0.0042, z * 0.0042, seed + 91, 2) - 0.5) * 30;
+    h += t2 * (pFbm2(x, z, seed + 91, 0.0042, 2) - 0.5) * 30;
   }
   // 河槽 / 湖盆下切到水面(y=0)以下
-  const rd = Math.abs(x - p.rx);
+  const rd = Math.abs(wrapDelta(x - p.rx));
   if (rd < p.rHalf + 70) {
     const ch = 1 - smoothstep(p.rHalf * 0.42, p.rHalf + 62, rd);
     if (ch > 0) {
@@ -82,8 +82,8 @@ export function alpineHeight(x, z, seed) {
 /* ---------------- 森林分布因子 (地表着色与散布共用) ---------------- */
 export function alpineForestFactor(x, z, h, g, seed) {
   if (h < 5 || h > 880) return 0;
-  const ns = valueNoise2(x * 0.0011, z * 0.0011, seed + 141) * 0.65
-    + valueNoise2(x * 0.0029, z * 0.0029, seed + 142) * 0.35;
+  const ns = pNoise2(x, z, seed + 141, 0.0011) * 0.65
+    + pNoise2(x, z, seed + 142, 0.0029) * 0.35;
   const clear = smoothstep(0.29, 0.45, ns);
   const band = smoothstep(5, 20, h) * (1 - smoothstep(680, 880, h));
   const steep = 1 - smoothstep(0.62, 1.0, g);
@@ -93,9 +93,9 @@ export function alpineForestFactor(x, z, h, g, seed) {
 /* ---------------- 顶点基色 (线性空间) ---------------- */
 export function alpineColor(x, z, h, slope, seed, out) {
   const g = slope * 1.25;
-  const moist = valueNoise2(x * 0.0011, z * 0.0011, seed + 777);
-  const patch = fbm2(x * 0.0022, z * 0.0022, seed + 311, 2) - 0.5;
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
+  const moist = pNoise2(x, z, seed + 777, 0.0011);
+  const patch = pFbm2(x, z, seed + 311, 0.0022, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
   let r, gC, b;
 
   if (h < 0.4) {
@@ -103,7 +103,7 @@ export function alpineColor(x, z, h, slope, seed, out) {
     r = 0.125 + fine * 0.035; gC = 0.125 + fine * 0.035; b = 0.115 + fine * 0.03;
   } else {
     const dry = smoothstep(0.36, 0.70, moist);
-    const macro = valueNoise2(x * 0.00062, z * 0.00062, seed + 317) - 0.5;
+    const macro = pNoise2(x, z, seed + 317, 0.00062) - 0.5;
     // 高山草甸: 低饱和橄榄绿 ↔ 暖干草黄, 大块明暗与斑块过渡
     r = lerp(0.205, 0.330, dry) + patch * 0.075 + macro * 0.070 + fine * 0.026;
     gC = lerp(0.275, 0.310, dry) + patch * 0.075 + macro * 0.060 + fine * 0.030;
@@ -135,14 +135,14 @@ export function alpineColor(x, z, h, slope, seed, out) {
     r = lerp(r, rk * 0.95, rock); gC = lerp(gC, rk * 0.98, rock); b = lerp(b, rk * 1.04, rock);
   }
   // 雪线
-  const snowLine = ALPINE_SNOWLINE + (valueNoise2(x * 0.0007, z * 0.0007, seed + 333) - 0.5) * 440;
+  const snowLine = ALPINE_SNOWLINE + (pNoise2(x, z, seed + 333, 0.0007) - 0.5) * 440;
   const snow = smoothstep(snowLine - 40, snowLine + 110, h + fine * 160)
     * (1 - smoothstep(0.78, 1.10, g + patch * 0.22));
   if (snow > 0) {
     const sc = 0.88 + fine * 0.04;
     r = lerp(r, sc, snow); gC = lerp(gC, sc * 1.015, snow); b = lerp(b, sc * 1.05, snow);
   }
-  const shade = 0.88 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.24;
+  const shade = 0.88 + pNoise2(x, z, seed + 5, 0.004) * 0.24;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -163,11 +163,11 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genAlpineCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
 
   // 公路车辆 (沿湖畔公路)
   const roadM = alpineRoadX(czm, seed);
-  if (roadM > X0 - 260 && roadM < X0 + CELL + 260 && hash2(cx, cz, seed + 211) > 0.30) {
+  if (Math.abs(wrapDelta(cxm - roadM)) < CELL / 2 + 250 && hash2(cx, cz, seed + 211) > 0.30) {
     const nc = 1 + (hash2(cx, cz, seed + 213) > 0.62 ? 1 : 0);
     for (let i = 0; i < nc; i++) {
       out.car.push({
@@ -193,12 +193,12 @@ export function genAlpineCell(sc, cx, cz, X0, Z0, h0, out) {
       const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
       const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
       // 亚格尺度团簇: 密林核心 + 真实林隙, 避免均匀"撒点"感
-      const clump = valueNoise2(tx * 0.0068, tz * 0.0068, seed + 147);
+      const clump = pNoise2(tx, tz, seed + 147, 0.0068);
       const keep = 0.06 + 0.96 * smoothstep(0.32, 0.46, clump);
       if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > keep) continue;
       const gh = alpineHeight(tx, tz, seed);
       if (gh < 4.5 || gh > 880) continue;
-      if (Math.abs(tx - alpineRoadX(tz, seed)) < 17) continue;
+      if (Math.abs(wrapDelta(tx - alpineRoadX(tz, seed))) < 17) continue;
       const r = hash2(i + cx * 3, cz * 5, seed + 101);
       const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
       const gy = gh - 0.25;
@@ -221,7 +221,7 @@ export function genAlpineCell(sc, cx, cz, X0, Z0, h0, out) {
     for (let i = 0; i < nb; i++) {
       const rx = hash2(cx * 17 + i, cz * 19, seed + 163), rz = hash2(cx * 23, cz * 29 + i, seed + 167);
       const x = X0 + rx * CELL, z = Z0 + rz * CELL;
-      if (Math.abs(x - alpineRoadX(z, seed)) < 12) continue;
+      if (Math.abs(wrapDelta(x - alpineRoadX(z, seed))) < 12) continue;
       const h = alpineHeight(x, z, seed);
       if (h < 0.25 || h > 45) continue;
       const wet = h < 2.4;

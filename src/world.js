@@ -1,24 +1,23 @@
 import * as THREE from 'three';
-import { clamp, hash2, smoothstep, valueNoise2 } from './noise.js';
+import { clamp, hash2, smoothstep, pNoise2, wrapDelta, wrapI, WORLD_P } from './noise.js';
 import { terrainHeight, terrainColor, WATER_Y, roadXAt } from './scenes.js';
 import { CELL, genCell, makeTextures, roofGeometry } from './city.js';
 import { spruceTexture, larchTexture, birchTexture, broadleafTexture, snowSpruceTexture, palmTexture, crossTreeGeometry, addTreeSway } from './flora.js';
 import { makeTerrainDetail } from './terrainfx.js';
-import { oceanProps } from './ocean.js';
+import { oceanProps, oceanAnchor } from './ocean.js';
 
 /* ---------- 静态世界瓦片地形 ----------
    世界按 TILE 切分为固定瓦片, 几何顶点只由世界坐标决定, 生成后不再改动。
    随飞行只增删窗口边缘的瓦片, 不重建、不变形, 从根本上消除地形闪烁。 */
-const TILE = 3072;                 // 需被各档步长整除 (48 / 64 / 96)
-const TILE_X_R = 14200;            // 横向可视半宽
-const TILE_BACK = 3400, TILE_AHEAD = 33800;
-/* 旗舰场景: 近景高密度网格 + 远景逐级稀疏 + 裙边防裂缝 (步长 24/48/96m 等, 均整除 TILE) */
+const TILE = 3072;                 // 需被各档步长整除
+const TORUS_N = WORLD_P / TILE;    // 16×16 周期瓦片覆盖整个环面世界
+/* 环面世界: 全瓦片常驻, 按到飞机最近副本的距离逐级稀疏 + 裙边防裂缝 */
 const FLAG_LOD = {
-  high: [[3500, 128], [7600, 64], [1e9, 32]],
-  medium: [[3200, 96], [7000, 48], [1e9, 24]],
-  low: [[2800, 64], [6000, 32], [1e9, 16]],
+  high: [[3400, 128], [7200, 64], [13000, 32], [1e9, 16]],
+  medium: [[3000, 96], [6500, 48], [12000, 24], [1e9, 16]],
+  low: [[2600, 64], [5600, 32], [1e9, 16]],
 };
-const SKIRT_D = { 128: 130, 96: 160, 64: 220, 48: 280, 32: 400, 16: 540 };
+const SKIRT_D = { 128: 130, 96: 160, 64: 220, 48: 280, 32: 400, 24: 480, 16: 540 };
 const tileIdxCache = {};
 /* 旗舰瓦片索引: 主网格 + 四边竖直裙边 (相邻瓦片不同 LOD 时遮住接缝) */
 function tileIndexFlag(segs) {
@@ -745,7 +744,6 @@ export class World {
     }
     this.tiles.clear();
     this.tileQueue.length = 0;
-    this.tileKey = '';
   }
 
   setQuality(q) {
@@ -786,7 +784,8 @@ export class World {
     wu.uFoam.value = wv.foam ?? 0;
     wu.uShallowK.value = wv.shallow ?? 0.24;
     wu.uGlint.value = wv.glint ?? 1;
-    for (const t of this.turbines) { t.g.visible = false; t.period = null; }
+    for (const t of this.turbines) { t.g.visible = false; t.siteKey = null; }
+    this.siteCache = new Map();
     for (const lh of this.lighthouses) { lh.g.visible = false; lh.k = null; }
     for (const b of this.boats) { b.g.visible = false; b.k = null; }
     this.oceanPropsCache.clear();
@@ -918,7 +917,7 @@ export class World {
         // 烘焙环境遮蔽: 谷底略暗, 高地微亮, 陡壁压暗
         const slopeF = 1 - il;
         const sh = (0.90 + 0.14 * smoothstep(10, 300, h) - 0.26 * slopeF)
-          * (0.97 + 0.06 * valueNoise2(x * 0.0026, z * 0.0026, sc.seed + 19));
+          * (0.97 + 0.06 * pNoise2(x, z, sc.seed + 19, 0.0026));
         shades[k] = clamp(sh, 0.70, 1.10);
         k++;
       }
@@ -958,73 +957,62 @@ export class World {
     mesh.castShadow = true;
     mesh.matrixAutoUpdate = false;
     this.terrainGroup.add(mesh);
-    return { mesh, geo, segs };
+    return { mesh, geo, segs, ix, iz };
   }
 
-  /* 旗舰场景瓦片: 距离分级 LOD + 带滞回的升降级, 由近及远分帧构建 */
+  /* 环面瓦片: 256 块规范瓦片常驻, 每帧按最近副本摆放; 距离分级 LOD 带滞回, 由近及远分帧构建 */
   updateTiles(o) {
     const ring = FLAG_LOD[this.quality] || FLAG_LOD.high;
-    const xMin = Math.floor((o.offset - TILE_X_R) / TILE), xMax = Math.floor((o.offset + TILE_X_R) / TILE);
-    const zMin = Math.floor((o.progress - TILE_BACK) / TILE), zMax = Math.floor((o.progress + TILE_AHEAD) / TILE);
     const maxDistOf = s => { for (const [md, sg] of ring) if (sg === s) return md; return 0; };
-    const distTile = (ix, iz) => {
-      const x0 = ix * TILE, z0 = iz * TILE;
-      return Math.hypot(Math.max(x0 - o.offset, 0, o.offset - (x0 + TILE)), Math.max(z0 - o.progress, 0, o.progress - (z0 + TILE)));
-    };
     const wantSegs = d => { for (const [md, sg] of ring) if (d < md) return sg; return ring[ring.length - 1][1]; };
-    const boundsKey = 'f|' + this.quality + '|' + xMin + ',' + xMax + ',' + zMin + ',' + zMax;
-    let dirty = false;
-    if (boundsKey !== this.tileKey) {
-      this.tileKey = boundsKey;
-      for (const [tk, t] of this.tiles) {
-        const p = tk.split(',');
-        const ix = +p[0], iz = +p[1];
-        let valid = ix >= xMin && ix <= xMax && iz >= zMin && iz <= zMax;
-        if (valid) { valid = false; for (const [, sg] of ring) if (sg === t.segs) { valid = true; break; } }
-        if (!valid) {
-          this.terrainGroup.remove(t.mesh);
-          t.geo.dispose();
-          this.tiles.delete(tk);
+    const px = o.offset, pz = o.progress;
+    const half = TILE / 2;
+    const cand = [];
+    for (let iz = 0; iz < TORUS_N; iz++) {
+      const cz = iz * TILE + half;
+      const dz = wrapDelta(cz - pz);
+      const oz = Math.max(Math.abs(dz) - half, 0);
+      for (let ix = 0; ix < TORUS_N; ix++) {
+        const cx = ix * TILE + half;
+        const dx = wrapDelta(cx - px);
+        const ox = Math.max(Math.abs(dx) - half, 0);
+        const dist = Math.hypot(ox, oz);
+        const want = wantSegs(dist);
+        const tk = ix + ',' + iz;
+        const t = this.tiles.get(tk);
+        if (t) {
+          if (want === t.segs) continue;
+          let swap = false;
+          if (want > t.segs) swap = dist < maxDistOf(want) * 0.9;
+          else swap = dist > maxDistOf(t.segs) * 1.12;
+          if (swap) cand.push({ ix, iz, tk, segs: want, dist });
+        } else {
+          cand.push({ ix, iz, tk, segs: want, dist });
         }
       }
-      this.tileQueue = [];
-      for (let iz = zMin; iz <= zMax; iz++) for (let ix = xMin; ix <= xMax; ix++) {
-        const tk = ix + ',' + iz;
-        if (!this.tiles.has(tk)) this.tileQueue.push({ ix, iz, tk, segs: wantSegs(distTile(ix, iz)), pr: 0 });
-      }
-      dirty = true;
     }
-    for (const [tk, t] of this.tiles) {
-      const p = tk.split(',');
-      const ix = +p[0], iz = +p[1];
-      const dist = distTile(ix, iz);
-      const want = wantSegs(dist);
-      if (want === t.segs) continue;
-      let swap = false;
-      if (want > t.segs) swap = dist < maxDistOf(want) * 0.9;
-      else swap = dist > maxDistOf(t.segs) * 1.12;
-      if (!swap) continue;
-      this.terrainGroup.remove(t.mesh);
-      t.geo.dispose();
-      this.tiles.delete(tk);
-      this.tileQueue.push({ ix, iz, tk, segs: want, pr: 0 });
-      dirty = true;
-    }
-    if (dirty && this.tileQueue.length) {
-      for (const t of this.tileQueue) {
-        const cx = t.ix * TILE + TILE / 2, cz = t.iz * TILE + TILE / 2;
-        const dx = cx - o.offset, dz = Math.max(0, cz - o.progress - 800);
-        t.pr = dx * dx * 0.35 + dz * dz;
-      }
-      this.tileQueue.sort((a, b) => a.pr - b.pr);
-    }
-    if (this.tileQueue.length) {
-      const budget = this.tiles.size < 24 ? 14 : 7;
+    if (cand.length) {
+      cand.sort((a, b) => a.dist - b.dist);
+      const budget = this.tiles.size < 40 ? 22 : 7;
       const t0 = performance.now();
-      do {
-        const t = this.tileQueue.shift();
-        if (!this.tiles.has(t.tk)) this.tiles.set(t.tk, this.buildTile(t.ix, t.iz, t.segs));
-      } while (this.tileQueue.length && performance.now() - t0 < budget);
+      for (const c of cand) {
+        const old = this.tiles.get(c.tk);
+        if (old && old.segs === c.segs) continue;
+        if (old) {
+          this.terrainGroup.remove(old.mesh);
+          old.geo.dispose();
+          this.tiles.delete(c.tk);
+        }
+        this.tiles.set(c.tk, this.buildTile(c.ix, c.iz, c.segs));
+        if (performance.now() - t0 > budget && this.tiles.size > 24) break;
+      }
+    }
+    // 每帧按最近环面副本摆放到飞机周围 (渲染坐标: 飞机在原点, -z 为前)
+    for (const t of this.tiles.values()) {
+      const cx = t.ix * TILE + half, cz = t.iz * TILE + half;
+      const shX = Math.round((px - cx) / WORLD_P), shZ = Math.round((pz - cz) / WORLD_P);
+      t.mesh.position.set(shX * WORLD_P - px, 0, pz - shZ * WORLD_P);
+      t.mesh.updateMatrix();
     }
   }
 
@@ -1073,32 +1061,34 @@ export class World {
     this.hmapTex.needsUpdate = true;
   }
 
-  /* ---------- 散布环 ---------- */
+  /* ---------- 散布环 (圆形, 周期规范格) ---------- */
   startScatter(progress, offset) {
     // 低/中画质按比例降低植被密度 (城市建筑不缩水), 保证核显也能流畅
     this.scDef.lod = this.quality === 'low' ? 0.55 : this.quality === 'medium' ? 0.8 : 1;
     const cell = CELL;
     const q = this.quality;
-    const sr = this.scDef.scatter || { r: 4700, ahead: 7800, back: 1600 };
+    const sr = this.scDef.scatter || { r: 4700 };
     const k = q === 'low' ? 0.72 : q === 'medium' ? 0.87 : 1;
-    const r = sr.r * k, ahead = sr.ahead * k, back = sr.back;
-    const x0 = Math.floor((offset - r) / cell), x1 = Math.floor((offset + r) / cell);
-    const z0 = Math.floor((progress - back) / cell), z1 = Math.floor((progress + ahead) / cell);
-    const cCur = Math.floor(progress / cell), cXc = Math.floor(offset / cell);
-    const zOrder = [];
-    for (let cz = cCur; cz <= z1; cz++) zOrder.push(cz);
-    for (let cz = cCur - 1; cz >= z0; cz--) zOrder.push(cz);
-    const xHalf = Math.ceil(r / cell);
-    const list = [];
-    for (const cz of zOrder) {
-      for (let dx = 0; dx <= xHalf; dx++) {
-        for (const cx of (dx === 0 ? [cXc] : [cXc - dx, cXc + dx])) {
-          if (cx < x0 || cx > x1) continue;
-          list.push(cx, cz);
-        }
+    const r = sr.r * k;
+    const nC = WORLD_P / cell;
+    const cXc = Math.floor(offset / cell), cZc = Math.floor(progress / cell);
+    const halfC = Math.ceil(r / cell) + 1;
+    const cells = [];
+    for (let dz = -halfC; dz <= halfC; dz++) {
+      for (let dx = -halfC; dx <= halfC; dx++) {
+        const wx = (cXc + dx + 0.5) * cell - offset;
+        const wz = (cZc + dz + 0.5) * cell - progress;
+        const d2 = wx * wx + wz * wz;
+        const rr = r + cell * 0.72;
+        if (d2 > rr * rr) continue;
+        cells.push({ dx, dz, d2 });
       }
     }
-    this.sc = { list, i: 0, counts: {}, out: this.blankOut(), cars: [], scatX: offset, scatAlong: progress };
+    cells.sort((a, b) => a.d2 - b.d2);
+    const list = [];
+    for (const c of cells) list.push(wrapI(cXc + c.dx, nC), wrapI(cZc + c.dz, nC));
+    const ax = cXc * cell, az = cZc * cell;
+    this.sc = { list, i: 0, counts: {}, out: this.blankOut(), cars: [], scatX: ax, scatAlong: az };
     for (const k of Object.keys(CATS)) this.sc.counts[k] = 0;
   }
 
@@ -1125,7 +1115,7 @@ export class World {
           st.cars.push({ ...r, idx: ci + i });
           continue;
         }
-        this._p.set(r.x - st.scatX, r.y, -(r.z - st.scatAlong));
+        this._p.set(wrapDelta(r.x - st.scatX), r.y, -wrapDelta(r.z - st.scatAlong));
         this._s.set(r.sx, r.sy, r.sz);
         if (r.q) {
           this._q.set(r.q[0], r.q[1], r.q[2], r.q[3]);
@@ -1168,41 +1158,90 @@ export class World {
     }
   }
 
-  // 风车锚定在固定世界列 + 周期航带, 飞行中不随散布锚点滑动; 每台周期跳变时已落到 19km 外的雾中
-  placeTurbines(progress) {
+  // 风车: 周期 1536m 站点网格 (32×32), 站点确定性生成并缓存地形有效性; 飞到机尾后重新锚定到前方
+  siteInfo(scx, scz) {
+    scx = wrapI(scx, 32); scz = wrapI(scz, 32);
+    const key = scx + ',' + scz;
+    const c = this.siteCache.get(key);
+    if (c) return c;
+    const seed = this.scDef.seed;
+    const SITE = 1536;
+    let info = null;
+    if (hash2(scx, scz, seed + 880) > 0.15) {
+      const x = (scx + 0.5) * SITE + (hash2(scx, scz, seed + 882) - 0.5) * 900;
+      const z = (scz + 0.5) * SITE + (hash2(scx, scz, seed + 884) - 0.5) * 900;
+      const h = terrainHeight(this.scDef, x, z);
+      if (h > 5 && h < 420) info = { key, x, z, y: h };
+    }
+    this.siteCache.set(key, info);
+    return info;
+  }
+
+  placeTurbines(o) {
     const sc = this.scDef;
     const show = sc.id === 'plains' || sc.id === 'hills';
-    const cols = [-1300, -780, -200, 380, 860, 1400];
-    const period = 6 * 1000;
+    if (!show) { for (const t of this.turbines) t.g.visible = false; return; }
+    const P = WORLD_P, SITE = 1536;
+    const hd = o.heading || 0;
+    const fx = -Math.sin(hd), fz = Math.cos(hd);
+    const lx = Math.cos(hd), lz = Math.sin(hd);
+    const lats = [-2050, -1230, -410, 410, 1230, 2050];
     for (let i = 0; i < this.turbines.length; i++) {
       const t = this.turbines[i];
-      if (!show) { t.g.visible = false; t.period = null; continue; }
-      const base = i * 1000;
-      // 每台风机错开 1km 相位分布在正前方 ~5.6km 航带内; 越过机尾后瞬移到后方视野外的下一相位
-      const k = Math.ceil((progress - 400 - base - 1200) / period);
-      const z = base + k * period + 1200;
-      const per = k + ':' + i;
-      if (t.period !== per) {
-        t.period = per;
-        const x = cols[i] + (hash2(k, i, 55) - 0.5) * 280;
-        const h = terrainHeight(sc, x, z);
-        t.x = x; t.z = z; t.y = h;
-        t.ok = h > 5 && h < 420;
+      let dx = 0, dz = 0, fwd = 0;
+      if (t.siteKey != null) {
+        dx = wrapDelta(t.x - o.offset); dz = wrapDelta(t.z - o.progress);
+        fwd = dx * fx + dz * fz;
       }
-      t.g.visible = !!t.ok;
+      const need = t.siteKey == null || fwd < -1200 || Math.hypot(dx, dz) > 11000;
+      if (need) {
+        const tx = o.offset + fx * 6300 + lx * lats[i];
+        const tz = o.progress + fz * 6300 + lz * lats[i];
+        const gcx = Math.floor(tx / SITE), gcz = Math.floor(tz / SITE);
+        const used = new Set();
+        for (let j = 0; j < this.turbines.length; j++) if (j !== i && this.turbines[j].siteKey) used.add(this.turbines[j].siteKey);
+        let best = null, bestD = Infinity;
+        for (let rz = -2; rz <= 2; rz++) {
+          for (let rx = -2; rx <= 2; rx++) {
+            const info = this.siteInfo(gcx + rx, gcz + rz);
+            if (!info) continue;
+            if (used.has(info.key)) continue;
+            const sx = info.x + Math.round((tx - info.x) / P) * P;
+            const sz = info.z + Math.round((tz - info.z) / P) * P;
+            const d = Math.hypot(sx - tx, sz - tz);
+            if (d < bestD) { bestD = d; best = info; }
+          }
+        }
+        if (best) {
+          t.siteKey = best.key;
+          t.x = best.x; t.z = best.z; t.y = best.y;
+        } else { t.siteKey = null; }
+      }
+      t.g.visible = t.siteKey != null;
+    }
+    // 站点去重：后选风机若与前选重复则隐藏 (概率极低)
+    const seen = new Set();
+    for (const t of this.turbines) {
+      if (!t.g.visible) continue;
+      if (seen.has(t.siteKey)) { t.g.visible = false; t.siteKey = null; continue; }
+      seen.add(t.siteKey);
+      t.g.position.set(wrapDelta(t.x - o.offset), t.y, -wrapDelta(t.z - o.progress));
+      t.rotor.rotation.z += o.dt * t.speed;
     }
   }
 
-  // 海洋地标: 按锚点岛屿放置灯塔与帆船 (仅海洋场景)
+  // 海洋地标: 周期 4×4 锚点岛屿, 取离飞机最近的 3 座放置灯塔与帆船
   placeOceanProps(progress, offset) {
     const sc = this.scDef;
     if (sc.id !== 'ocean') return;
-    const P = 8600;
     const cand = [];
-    for (let k = Math.floor(progress / P) - 1; k <= Math.floor(progress / P) + 3; k++) {
-      const cz = k * P + 3800;
-      if (cz > progress + 1000 && cz < progress + 16000) cand.push(k);
+    for (let k = 0; k < 16; k++) {
+      const a = oceanAnchor(k, sc.seed);
+      const dx = wrapDelta(a.cx - offset), dz = wrapDelta(a.cz - progress);
+      cand.push({ k, d2: dx * dx + dz * dz });
     }
+    cand.sort((a, b) => a.d2 - b.d2);
+    const near = [cand[0].k, cand[1].k, cand[2].k];
     const getProps = k => {
       let p = this.oceanPropsCache.get(k);
       if (!p) { p = oceanProps(sc, k); this.oceanPropsCache.set(k, p); }
@@ -1210,30 +1249,32 @@ export class World {
     };
     for (let i = 0; i < this.lighthouses.length; i++) {
       const lh = this.lighthouses[i];
-      const k = cand[i];
+      const k = near[i];
       if (lh.k !== k) {
         lh.k = k;
-        const pr = k != null ? getProps(k) : null;
+        const pr = getProps(k);
         if (pr && pr.light) { lh.x = pr.light.x; lh.y = pr.light.y; lh.z = pr.light.z; lh.g.visible = true; }
         else lh.g.visible = false;
       }
-      if (lh.g.visible) lh.g.position.set(lh.x - offset, lh.y - 0.6, -(lh.z - progress));
+      if (lh.g.visible) lh.g.position.set(wrapDelta(lh.x - offset), lh.y - 0.6, -wrapDelta(lh.z - progress));
     }
     for (let i = 0; i < this.boats.length; i++) {
       const b = this.boats[i];
-      const k = cand[Math.floor(i / 2)];
+      const k = near[Math.floor(i / 2)];
       const slot = i % 2;
       const per = k + ':' + slot;
       if (b.k !== per) {
         b.k = per;
-        const pr = k != null ? getProps(k) : null;
+        const pr = getProps(k);
         const bo = pr ? pr.boats[slot] : null;
         if (bo) { b.x = bo.x; b.z = bo.z; b.yaw = bo.yaw; b.g.visible = true; }
         else b.g.visible = false;
       }
       if (b.g.visible) {
         const bob = Math.sin(this.elapsed * 0.9 + b.ph) * 0.45;
-        b.g.position.set(b.x + Math.sin(this.elapsed * 0.05 + b.ph) * 12 - offset, -0.25 + bob, -(b.z + Math.cos(this.elapsed * 0.04 + b.ph) * 10 - progress));
+        const bx = b.x + Math.sin(this.elapsed * 0.05 + b.ph) * 12;
+        const bz = b.z + Math.cos(this.elapsed * 0.04 + b.ph) * 10;
+        b.g.position.set(wrapDelta(bx - offset), -0.25 + bob, -wrapDelta(bz - progress));
         b.g.rotation.set(Math.sin(this.elapsed * 0.7 + b.ph) * 0.04, b.yaw + Math.sin(this.elapsed * 0.04 + b.ph) * 0.25, Math.sin(this.elapsed * 0.8 + b.ph * 1.3) * 0.06);
       }
     }
@@ -1248,12 +1289,10 @@ export class World {
 
     // 地形: 静态世界瓦片, 只补窗口边缘的新瓦片, 已生成瓦片永不改动
     this.updateTiles(o);
-    this.terrainGroup.position.set(-o.offset, 0, o.progress);
-    this.terrainGroup.updateMatrix();
 
     // 岸线高度图: 单张滚动, 中心吸附 texel, 仅平移补边
     const hcx = Math.round(o.offset / this.hmapTexel) * this.hmapTexel;
-    const hcz = Math.round((o.progress + this.hmapSpan * 0.5 - 2000) / this.hmapTexel) * this.hmapTexel;
+    const hcz = Math.round(o.progress / this.hmapTexel) * this.hmapTexel;
     if (!this.hmapReady) this.fillHmap(hcx, hcz);
     else this.scrollHmap(hcx, hcz);
 
@@ -1279,12 +1318,12 @@ export class World {
           const roadHalf = this.scDef.fx?.lane ?? 3.0;
           const lane = car.dir > 0 ? roadHalf : -roadHalf;
           x = roadXAt(this.scDef, z) + lane;
-          const dx = roadXAt(this.scDef, z + 3) - roadXAt(this.scDef, z - 3);
+          const dx = wrapDelta(roadXAt(this.scDef, z + 3) - roadXAt(this.scDef, z - 3));
           ry = Math.atan2(dx, -6) + (car.dir > 0 ? 0 : Math.PI);
           cy = terrainHeight(this.scDef, x, z) + 0.72;
         } else if (car.vert) { x = car.lane; z = car.oz + p; ry = car.dir > 0 ? 0 : Math.PI; }
         else { x = car.ox + p; z = car.lane; ry = car.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
-        this._p.set(x - this.scatX, cy, -(z - this.scatAlong));
+        this._p.set(wrapDelta(x - this.scatX), cy, -wrapDelta(z - this.scatAlong));
         this._s.set(2.1, 1.35, 4.6);
         this._e.set(0, ry, 0); this._q.setFromEuler(this._e);
         this._m.compose(this._p, this._q, this._s);
@@ -1294,12 +1333,8 @@ export class World {
     }
 
     // 风车
-    this.placeTurbines(o.progress);
-    for (const t of this.turbines) {
-      if (!t.g.visible) continue;
-      t.g.position.set(t.x - o.offset, t.y, -(t.z - o.progress));
-      t.rotor.rotation.z += o.dt * t.speed;
-    }
+    this.placeTurbines(o);
+
     // 海洋地标 (灯塔 / 帆船)
     this.placeOceanProps(o.progress, o.offset);
 
@@ -1358,13 +1393,14 @@ export class World {
 
   setCloudDensity(d) { this.cloudDensity = d; }
 
-  // 沿前方一段航程取地形最高点, 避免只看单点导致陡坡/山脊"先撞后抬"
-  groundAhead(progress, offset, dist = 600) {
+  // 沿机头前方一段航程取地形最高点, 避免只看单点导致陡坡/山脊"先撞后抬"
+  groundAhead(progress, offset, dist = 600, heading = 0) {
     const sc = this.scDef;
     if (dist <= 0) return terrainHeight(sc, offset, progress);
+    const fx = -Math.sin(heading), fz = Math.cos(heading);
     let m = -Infinity;
     for (let k = 0.3; k <= 1.001; k += 0.35) {
-      const h = terrainHeight(sc, offset, progress + dist * k);
+      const h = terrainHeight(sc, offset + fx * dist * k, progress + fz * dist * k);
       if (h > m) m = h;
     }
     return m;

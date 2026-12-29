@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 import { scenicX } from './scenic.js';
 
 /* ============================================================
@@ -6,20 +6,20 @@ import { scenicX } from './scenic.js';
    连绵起伏的林海丘陵 + 林间空地 + 湖链河流 + 林间公路 + 木屋营地
    ============================================================ */
 
-const CELL = 260;
+const CELL = 256;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 function valleyCore(z, seed) {
-  const vx = Math.sin(z * 0.00012 + seed * 0.0007) * 520
-    + Math.sin(z * 0.00033 + seed * 0.0012 + 1.7) * 180
-    + (valueNoise2(z * 0.0009, 3.1, seed + 911) - 0.5) * 140;
-  const ln = valueNoise2(z * 0.00018, 2.5, seed + 920)
-    + (valueNoise2(z * 0.00055, 4.5, seed + 921) - 0.5) * 0.20;
+  const vx = pSin(z, 0.00012, seed * 0.0007) * 520
+    + pSin(z, 0.00033, seed * 0.0012 + 1.7) * 180
+    + (pNoise1(z, 0.0009, seed + 911) - 0.5) * 140;
+  const ln = pNoise1(z, 0.00018, seed + 920)
+    + (pNoise1(z, 0.00055, seed + 921) - 0.5) * 0.20;
   const lake = smoothstep(0.50, 0.66, ln);
-  const rx = vx + Math.sin(z * 0.0011 + seed * 0.004) * 55 + Math.sin(z * 0.0027 + 0.5) * 24;
+  const rx = vx + pSin(z, 0.0011, seed * 0.004) * 55 + pSin(z, 0.0027, 0.5) * 24;
   const rHalf = Math.max(18, 26 + lake * 390
-    + (valueNoise2(z * 0.0022, 1.2, seed + 950) - 0.5) * 24
-    + (valueNoise2(z * 0.0007, 3.7, seed + 951) - 0.5) * 30);
+    + (pNoise1(z, 0.0022, seed + 950) - 0.5) * 24
+    + (pNoise1(z, 0.0007, seed + 951) - 0.5) * 30);
   return { vx, rx, lake, rHalf };
 }
 export const forestRiverX = (z, seed) => valleyCore(z, seed).rx;
@@ -27,22 +27,22 @@ export const forestLakeMask = (z, seed) => valleyCore(z, seed).lake;
 
 export function forestHeight(x, z, seed) {
   const p = valleyCore(z, seed);
-  const dx = x - p.vx;
+  const dx = wrapDelta(x - p.vx);
   const ad = Math.abs(dx);
 
   // 起伏丘陵
-  let h = 54 + (fbm2(x * 0.00040, z * 0.00040, seed + 51, 4) - 0.35) * 250;
-  h += ridged2(x * 0.00085, z * 0.00085, seed + 71, 3) * 62;
-  h += (valueNoise2(x * 0.0022, z * 0.0022, seed + 93) - 0.5) * 22;
+  let h = 54 + (pFbm2(x, z, seed + 51, 0.00040, 4) - 0.35) * 250;
+  h += pRidged2(x, z, seed + 71, 0.00085, 3) * 62;
+  h += (pNoise2(x, z, seed + 93, 0.0022) - 0.5) * 22;
   // 远处高地山脊, 框住林海地平线
   const far = smoothstep(2300, 6800, ad);
   if (far > 0) {
-    h += far * (110 + Math.pow(ridged2(x * 0.00028, z * 0.00028, seed + 83, 4), 1.2) * 560);
+    h += far * (110 + Math.pow(pRidged2(x, z, seed + 83, 0.00028, 4), 1.2) * 560);
   }
   // 河谷草甸缓坡
-  const rd = Math.abs(x - p.rx);
+  const rd = Math.abs(wrapDelta(x - p.rx));
   const near = 1 - smoothstep(p.rHalf + 40, p.rHalf + 720, rd);
-  if (near > 0) h = lerp(h, 26 + (fbm2(x * 0.0011, z * 0.0011, seed + 31, 2) - 0.5) * 18, near * 0.86);
+  if (near > 0) h = lerp(h, 26 + (pFbm2(x, z, seed + 31, 0.0011, 2) - 0.5) * 18, near * 0.86);
   // 河槽 / 湖盆下切
   if (rd < p.rHalf + 64) {
     const ch = 1 - smoothstep(p.rHalf * 0.45, p.rHalf + 56, rd);
@@ -57,8 +57,8 @@ export function forestHeight(x, z, seed) {
 /* 森林覆盖因子 (地表着色与散布共用): 密集林海 + 林间草甸空地 */
 export function forestFactor(x, z, h, g, seed) {
   if (h < 4 || h > 960) return 0;
-  const ns = valueNoise2(x * 0.00082, z * 0.00082, seed + 141) * 0.62
-    + valueNoise2(x * 0.0022, z * 0.0022, seed + 142) * 0.38;
+  const ns = pNoise2(x, z, seed + 141, 0.00082) * 0.62
+    + pNoise2(x, z, seed + 142, 0.0022) * 0.38;
   const clear = smoothstep(0.26, 0.38, ns);
   const steep = 1 - smoothstep(0.60, 0.95, g);
   const band = smoothstep(4, 12, h) * (1 - smoothstep(760, 950, h));
@@ -67,16 +67,16 @@ export function forestFactor(x, z, h, g, seed) {
 
 export function forestColor(x, z, h, slope, seed, out) {
   const g = slope * 1.25;
-  const moist = valueNoise2(x * 0.0010, z * 0.0010, seed + 777);
-  const patch = fbm2(x * 0.0020, z * 0.0020, seed + 311, 2) - 0.5;
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
+  const moist = pNoise2(x, z, seed + 777, 0.0010);
+  const patch = pFbm2(x, z, seed + 311, 0.0020, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
   let r, gC, b;
   if (h < 0.4) {
     // 河床 / 湖底湿石
     r = 0.10 + fine * 0.03; gC = 0.16 + fine * 0.03; b = 0.14 + fine * 0.02;
   } else {
     const dry = smoothstep(0.36, 0.72, moist);
-    const macro = valueNoise2(x * 0.00058, z * 0.00058, seed + 317) - 0.5;
+    const macro = pNoise2(x, z, seed + 317, 0.00058) - 0.5;
     // 草甸: 明亮清新的翡翠绿 ↔ 暖草黄
     r = lerp(0.195, 0.305, dry) + patch * 0.065 + macro * 0.065 + fine * 0.026;
     gC = lerp(0.305, 0.340, dry) + patch * 0.070 + macro * 0.055 + fine * 0.030;
@@ -107,7 +107,7 @@ export function forestColor(x, z, h, slope, seed, out) {
     const snow = smoothstep(900, 1080, h + fine * 60);
     r = lerp(r, 0.86, snow * 0.85); gC = lerp(gC, 0.89, snow * 0.85); b = lerp(b, 0.93, snow * 0.85);
   }
-  const shade = 0.88 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.20;
+  const shade = 0.88 + pNoise2(x, z, seed + 5, 0.004) * 0.20;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -126,11 +126,11 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genForestCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
 
   // 公路车辆
   const roadM = scenicX(czm, seed);
-  if (roadM > X0 - 260 && roadM < X0 + CELL + 260 && hash2(cx, cz, seed + 211) > 0.34) {
+  if (Math.abs(wrapDelta(cxm - roadM)) < CELL / 2 + 250 && hash2(cx, cz, seed + 211) > 0.34) {
     const nc = 1 + (hash2(cx, cz, seed + 213) > 0.66 ? 1 : 0);
     for (let i = 0; i < nc; i++) {
       out.car.push({
@@ -155,12 +155,12 @@ export function genForestCell(sc, cx, cz, X0, Z0, h0, out) {
       for (let i = 0; i < n; i++) {
         const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
         const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
-        const clump = valueNoise2(tx * 0.0062, tz * 0.0062, seed + 147);
+        const clump = pNoise2(tx, tz, seed + 147, 0.0062);
         const keep = 0.08 + 0.95 * smoothstep(0.30, 0.44, clump);
         if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > keep) continue;
         const gh = forestHeight(tx, tz, seed);
         if (gh < 4.2 || gh > 920) continue;
-        if (Math.abs(tx - scenicX(tz, seed)) < 18) continue;
+        if (Math.abs(wrapDelta(tx - scenicX(tz, seed))) < 18) continue;
         const r = hash2(i + cx * 3, cz * 5, seed + 101);
         const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
         const gy = gh - 0.25;
@@ -185,7 +185,7 @@ export function genForestCell(sc, cx, cz, X0, Z0, h0, out) {
     for (let i = 0; i < nb; i++) {
       const rx = hash2(cx * 17 + i, cz * 19, seed + 163), rz = hash2(cx * 23, cz * 29 + i, seed + 167);
       const x = X0 + rx * CELL, z = Z0 + rz * CELL;
-      if (Math.abs(x - scenicX(z, seed)) < 12) continue;
+      if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 12) continue;
       const h = forestHeight(x, z, seed);
       if (h < 0.25 || h > 45) continue;
       const wet = h < 2.4;
@@ -199,7 +199,7 @@ export function genForestCell(sc, cx, cz, X0, Z0, h0, out) {
 
   // 林间木屋营地 (湖畔 / 路旁)
   if (ch > 6 && ch < 80 && g < 0.28 && h0 > 0.90) {
-    const nearRoad = Math.abs(cxm - scenicX(czm, seed)) < 500;
+    const nearRoad = Math.abs(wrapDelta(cxm - scenicX(czm, seed))) < 500;
     const nearLake = valleyCore(czm, seed).lake > 0.25;
     if (nearRoad || nearLake) {
       const nHouses = 1 + Math.floor(hash2(cx, cz, seed + 611) * 3);

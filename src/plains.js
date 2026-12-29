@@ -1,4 +1,4 @@
-import { clamp, lerp, smoothstep, fbm2, ridged2, valueNoise2, hash2 } from './noise.js';
+import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, wrapI, hash2, WORLD_P } from './noise.js';
 import { scenicX } from './scenic.js';
 
 /* ============================================================
@@ -6,8 +6,9 @@ import { scenicX } from './scenic.js';
    麦田拼布 + 田埂树篱 + 河渠湖塘 + 农舍谷仓 + 风景公路 + 风车
    ============================================================ */
 
-const CELL = 260;
-export const FIELD = 520;
+const CELL = 256;
+export const FIELD = 512;
+const FIELD_N = WORLD_P / FIELD;
 const toLin = v => (v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4));
 
 /* 作物调色板: 小麦金 / 收割茬 / 青麦 / 油菜花 / 犁地 / 橄榄田 ... */
@@ -18,28 +19,28 @@ export const CROPS = [
 ];
 
 function riverCore(z, seed) {
-  const rx = Math.sin(z * 0.00014 + seed * 0.0005) * 420
-    + Math.sin(z * 0.00037 + seed * 0.0011 + 1.2) * 150
-    + (valueNoise2(z * 0.0010, 4.2, seed + 911) - 0.5) * 70;
-  const ln = valueNoise2(z * 0.00021, 3.3, seed + 920)
-    + (valueNoise2(z * 0.0006, 5.1, seed + 921) - 0.5) * 0.16;
+  const rx = pSin(z, 0.00014, seed * 0.0005) * 420
+    + pSin(z, 0.00037, seed * 0.0011 + 1.2) * 150
+    + (pNoise1(z, 0.0010, seed + 911) - 0.5) * 70;
+  const ln = pNoise1(z, 0.00021, seed + 920)
+    + (pNoise1(z, 0.0006, seed + 921) - 0.5) * 0.16;
   const lake = smoothstep(0.60, 0.72, ln);
   const rHalf = 15 + lake * 110
-    + (valueNoise2(z * 0.0024, 2.7, seed + 950) - 0.5) * 8;
+    + (pNoise1(z, 0.0024, seed + 950) - 0.5) * 8;
   return { rx, lake, rHalf };
 }
 export const plainsRiverX = (z, seed) => riverCore(z, seed).rx;
 export const plainsLakeMask = (z, seed) => riverCore(z, seed).lake;
 
 export function plainsHeight(x, z, seed) {
-  let h = 20 + (fbm2(x * 0.00035, z * 0.00035, seed + 23, 3) - 0.5) * 44;
-  h += (valueNoise2(x * 0.0011, z * 0.0011, seed + 27) - 0.5) * 8;
+  let h = 20 + (pFbm2(x, z, seed + 23, 0.00035, 3) - 0.5) * 44;
+  h += (pNoise2(x, z, seed + 27, 0.0011) - 0.5) * 8;
   // 远方低丘
-  const edge = smoothstep(5200, 9800, Math.abs(x));
-  if (edge > 0) h += edge * (40 + Math.pow(ridged2(x * 0.0004, z * 0.0004, seed + 83, 3), 1.2) * 280);
+  const edge = smoothstep(5200, 9800, Math.abs(wrapDelta(x)));
+  if (edge > 0) h += edge * (40 + Math.pow(pRidged2(x, z, seed + 83, 0.0004, 3), 1.2) * 280);
   // 河渠 / 湖塘下切
   const p = riverCore(z, seed);
-  const rd = Math.abs(x - p.rx);
+  const rd = Math.abs(wrapDelta(x - p.rx));
   if (rd < p.rHalf + 32) {
     const ch = 1 - smoothstep(p.rHalf * 0.42, p.rHalf + 26, rd);
     if (ch > 0) h = lerp(h, -7 - p.lake * 4 - ch * 3, ch);
@@ -48,33 +49,34 @@ export function plainsHeight(x, z, seed) {
 }
 
 export function plainsColor(x, z, h, slope, seed, out) {
-  const fine = valueNoise2(x * 0.011, z * 0.011, seed + 313) - 0.5;
-  const patch = fbm2(x * 0.0024, z * 0.0024, seed + 311, 2) - 0.5;
+  const fine = pNoise2(x, z, seed + 313, 0.011) - 0.5;
+  const patch = pFbm2(x, z, seed + 311, 0.0024, 2) - 0.5;
   let r, gC, b;
   if (h < 0.4) {
     r = 0.14 + fine * 0.03; gC = 0.17 + fine * 0.03; b = 0.14 + fine * 0.02;
   } else {
-    const cx = Math.floor(x / FIELD), cz = Math.floor(z / FIELD);
+    const fxw = x / FIELD, fzw = z / FIELD;
+    const cx = wrapI(Math.floor(fxw), FIELD_N), cz = wrapI(Math.floor(fzw), FIELD_N);
     // 每个田块按半格再分成两块不同作物, 拼布感更丰富
     const splitX = hash2(cx, cz, seed + 733) > 0.5;
-    const fx0 = x / FIELD - cx, fz0 = z / FIELD - cz;
+    const fx0 = fxw - Math.floor(fxw), fz0 = fzw - Math.floor(fzw);
     const sub = splitX ? (fx0 > 0.5 ? 1 : 0) : (fz0 > 0.5 ? 1 : 0);
     const pickC = hash2(cx * 2 + sub, cz * 2 + (splitX ? 0 : 1), seed + 739);
     const c = CROPS[Math.floor(pickC * CROPS.length) % CROPS.length];
     const tone = 0.90 + hash2(cx * 3 + sub, cz * 5, seed + 741) * 0.18;
     // 田内条播明暗带 (与片元级垄纹呼应)
     const rowDir = hash2(cx, cz, seed + 733) > 0.5 ? 0 : 1;
-    const strip = (Math.floor((rowDir ? z : x) / 14) & 1) ? 1.035 : 0.965;
+    const strip = (Math.floor((rowDir ? z : x) / 16) & 1) ? 1.035 : 0.965;
     r = c[0] * strip * tone + patch * 0.045 + fine * 0.018;
     gC = c[1] * strip * tone + patch * 0.045 + fine * 0.018;
     b = c[2] * strip * tone + patch * 0.028 + fine * 0.012;
     // 田埂草带 (粗粒度, 细部由片元着色器绘制)
-    const fx = Math.abs((x / FIELD) % 1 - 0.5), fz = Math.abs((z / FIELD) % 1 - 0.5);
+    const fx = Math.abs(fx0 - 0.5), fz = Math.abs(fz0 - 0.5);
     const edge = smoothstep(0.482, 0.5, Math.max(fx, fz));
     r = lerp(r, 0.32, edge * 0.78); gC = lerp(gC, 0.42, edge * 0.78); b = lerp(b, 0.20, edge * 0.78);
     // 河岸湿润草地
     const p = riverCore(z, seed);
-    const rd = Math.abs(x - p.rx);
+    const rd = Math.abs(wrapDelta(x - p.rx));
     const bank = 1 - smoothstep(p.rHalf + 6, p.rHalf + 90, rd);
     r = lerp(r, 0.27, bank * 0.7); gC = lerp(gC, 0.36, bank * 0.7); b = lerp(b, 0.17, bank * 0.7);
     if (h < 2.4) {
@@ -83,7 +85,7 @@ export function plainsColor(x, z, h, slope, seed, out) {
       r = lerp(r, pg, t); gC = lerp(gC, pg * 0.94, t); b = lerp(b, pg * 0.78, t);
     }
     // 远方低丘恢复草坡
-    const far = smoothstep(5200, 9000, Math.abs(x));
+    const far = smoothstep(5200, 9000, Math.abs(wrapDelta(x)));
     if (far > 0) {
       const gr = 0.24 + patch * 0.06, gg = 0.34 + patch * 0.06, gb = 0.17;
       r = lerp(r, gr, far); gC = lerp(gC, gg, far); b = lerp(b, gb, far);
@@ -94,7 +96,7 @@ export function plainsColor(x, z, h, slope, seed, out) {
     const rk = 0.36 + patch * 0.12;
     r = lerp(r, rk * 1.04, rock); gC = lerp(gC, rk, rock); b = lerp(b, rk * 0.94, rock);
   }
-  const shade = 0.90 + valueNoise2(x * 0.004, z * 0.004, seed + 5) * 0.20;
+  const shade = 0.90 + pNoise2(x, z, seed + 5, 0.004) * 0.20;
   out[0] = toLin(clamp(r * shade, 0, 1));
   out[1] = toLin(clamp(gC * shade, 0, 1));
   out[2] = toLin(clamp(b * shade, 0, 1));
@@ -109,13 +111,13 @@ const pick = (arr, h) => arr[Math.floor(h * arr.length) % arr.length];
 
 export function genPlainsCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const cxm = X0 + 130, czm = Z0 + 130;
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
   const ch = plainsHeight(cxm, czm, seed);
   const roadM = scenicX(czm, seed);
   const rc = riverCore(czm, seed);
 
   // 公路车辆
-  if (roadM > X0 - 260 && roadM < X0 + CELL + 260 && hash2(cx, cz, seed + 211) > 0.36) {
+  if (Math.abs(wrapDelta(cxm - roadM)) < CELL / 2 + 250 && hash2(cx, cz, seed + 211) > 0.36) {
     const nc = 1 + (hash2(cx, cz, seed + 213) > 0.68 ? 1 : 0);
     for (let i = 0; i < nc; i++) {
       out.car.push({
@@ -128,9 +130,9 @@ export function genPlainsCell(sc, cx, cz, X0, Z0, h0, out) {
   }
 
   const blocked = (x, z, pad = 14) => {
-    if (Math.abs(x - scenicX(z, seed)) < pad) return true;
+    if (Math.abs(wrapDelta(x - scenicX(z, seed))) < pad) return true;
     const p = riverCore(z, seed);
-    return Math.abs(x - p.rx) < p.rHalf + pad;
+    return Math.abs(wrapDelta(x - p.rx)) < p.rHalf + pad;
   };
 
   // 田埂树篱: 归属本格的左边与下边各一条边界
@@ -206,7 +208,7 @@ export function genPlainsCell(sc, cx, cz, X0, Z0, h0, out) {
 
   // 收割田里的草垛
   if (ch > 4) {
-    const fcx = Math.floor(cxm / FIELD), fcz = Math.floor(czm / FIELD);
+    const fcx = wrapI(Math.floor(cxm / FIELD), FIELD_N), fcz = wrapI(Math.floor(czm / FIELD), FIELD_N);
     const pickC = hash2(fcx, fcz, seed + 731);
     const ci = Math.floor(pickC * CROPS.length) % CROPS.length;
     if ((ci === 1 || ci === 2 || ci === 11) && hash2(cx, cz, seed + 353) > 0.55) {

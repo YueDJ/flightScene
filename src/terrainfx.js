@@ -4,6 +4,7 @@
    ============================================================ */
 
 const DETAIL_GLSL = `
+const float TW_P = 49152.0;
 float twHash(vec2 p){ p = fract(p*vec2(123.34, 345.45)); p += dot(p, p+34.345); return fract(p.x*p.y); }
 float twNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   float a=twHash(i), b=twHash(i+vec2(1.0,0.0)), c=twHash(i+vec2(0.0,1.0)), d=twHash(i+vec2(1.0,1.0));
@@ -24,21 +25,35 @@ float twVN2(float x, float y, int seed){
   float u = xf*xf*(3.0-2.0*xf), v = yf*yf*(3.0-2.0*yf);
   return a + (b-a)*u + (c-a)*v + (a-b-c+d)*u*v;
 }
+// 周期世界: 与 JS pNoise1 / pSin 同一整数周期量化
+int twWrapI(int v, int n){ int r = v - (v / n) * n; return r < 0 ? r + n : r; }
+float twPWN(float z, int ncell, int seed){
+  float g = z * (float(ncell) / TW_P);
+  float zi = floor(g), zf = g - zi;
+  int i0 = int(zi);
+  float a = twHashI(twWrapI(i0, ncell), 0, seed);
+  float b = twHashI(twWrapI(i0 + 1, ncell), 0, seed);
+  float u = zf*zf*(3.0-2.0*zf);
+  return a + (b - a) * u;
+}
+float twPSin(float z, float nwaves, float ph){
+  return sin(z * (6.28318530718 * nwaves / TW_P) + ph);
+}
 float twScenicX(float z){
   int sd = int(uSeed);
-  return (twVN2(z*0.00011, 0.5, sd+900) - 0.5) * 3000.0
-       + (twVN2(z*0.00052, 1.5, sd+901) - 0.5) * 520.0
-       + (twVN2(z*0.0021,  2.5, sd+902) - 0.5) * 60.0;
+  return (twPWN(z, 5, sd+900) - 0.5) * 3000.0
+       + (twPWN(z, 26, sd+901) - 0.5) * 520.0
+       + (twPWN(z, 103,  sd+902) - 0.5) * 60.0;
 }
 float twAlpineRoadX(float z){
   int sd = int(uSeed);
-  float vx = sin(z*0.000115 + float(sd)*0.0007)*460.0
-           + sin(z*0.00031 + float(sd)*0.0013 + 1.1)*170.0
-           + (twVN2(z*0.0009, 3.7, sd+911) - 0.5)*140.0;
-  float ln = twVN2(z*0.00019, 1.5, sd+920) + (twVN2(z*0.00057, 5.5, sd+921) - 0.5)*0.18;
+  float vx = twPSin(z, 1.0, float(sd)*0.0007)*460.0
+           + twPSin(z, 2.0, float(sd)*0.0013 + 1.1)*170.0
+           + (twPWN(z, 44, sd+911) - 0.5)*140.0;
+  float ln = twPWN(z, 9, sd+920) + (twPWN(z, 28, sd+921) - 0.5)*0.18;
   float lake = smoothstep(0.50, 0.66, ln);
-  float rx = vx + sin(z*0.0011 + float(sd)*0.004)*60.0 + sin(z*0.0027 + 0.7)*26.0;
-  return rx + 190.0 + lake*520.0 + sin(z*0.00083 + 0.6)*45.0 + (twVN2(z*0.0005, 9.1, sd+960) - 0.5)*90.0;
+  float rx = vx + twPSin(z, 9.0, float(sd)*0.004)*60.0 + twPSin(z, 21.0, 0.7)*26.0;
+  return rx + 190.0 + lake*520.0 + twPSin(z, 6.0, 0.6)*45.0 + (twPWN(z, 25, sd+960) - 0.5)*90.0;
 }
 `;
 
@@ -145,17 +160,18 @@ function shoreBlock(mode) {
 
 function fieldsBlock() {
   return `
-        // 农田: 垄纹 + 作物颗粒 + 田埂草带 (与 JS 侧 field 网格一致)
+        // 农田: 垄纹 + 作物颗粒 + 田埂草带 (与 JS 侧 512m 周期田块网格一致)
         {
-          vec2 fc = twW / 520.0;
+          vec2 fc = twW / 512.0;
           vec2 ci = floor(fc);
           vec2 cf = fract(fc);
-          float fh2 = twHashI(int(ci.x), int(ci.y), int(uSeed) + 733);
-          float fhw = twHashI(int(ci.x), int(ci.y), int(uSeed) + 735);
-          float ed = min(min(cf.x, 1.0 - cf.x), min(cf.y, 1.0 - cf.y)) * 520.0;
+          int cix = twWrapI(int(ci.x), 96), ciy = twWrapI(int(ci.y), 96);
+          float fh2 = twHashI(cix, ciy, int(uSeed) + 733);
+          float fhw = twHashI(cix, ciy, int(uSeed) + 735);
+          float ed = min(min(cf.x, 1.0 - cf.x), min(cf.y, 1.0 - cf.y)) * 512.0;
           float bnd = 1.0 - smoothstep(1.2, 3.6, ed + (twNoise(twW * 0.25) - 0.5) * 1.4);
           float along = mix(twW.x, twW.y, step(0.5, fh2));
-          float rf = mix(0.095, 0.155, fhw);
+          float rf = floor(mix(0.095, 0.155, fhw) * TW_P + 0.5) / TW_P;
           float aa = fwidth(along * rf);
           float rows = sin(along * rf * 6.2831853) * (1.0 - smoothstep(0.25, 0.60, aa));
           float cropFade = 1.0 - smoothstep(1400.0, 3400.0, twDist);
