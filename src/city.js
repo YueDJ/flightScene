@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { clamp, hash2, pFbm2, pNoise2, smoothstep } from './noise.js';
-import { terrainHeight } from './scenes.js';
+import { clamp, hash2, pFbm2, pNoise2, smoothstep, wrapDelta } from './noise.js';
+import { terrainHeight, airportInfo } from './scenes.js';
 import { cityInfo, metroRiverMask } from './metropolis.js';
 import { genAlpineCell } from './alpine.js';
 import { genSnowCell } from './snow.js';
@@ -60,41 +60,40 @@ function facadeCanvas(kind) {
   const ge = e.getContext('2d');
   ge.fillStyle = '#000'; ge.fillRect(0, 0, w, h);
   if (kind === 'glass') {
-    // 玻璃幕墙: 密集楼层线 + 竖向竖框, 不同玻璃反射冷暖和云影变化
-    g.fillStyle = '#d6e4ee'; g.fillRect(0, 0, w, h);
-    for (let y = 0; y < h; y += 6) {
-      const rowTone = 0.94 + hash2(y, 3, 21) * 0.16;
+    // 玻璃幕墙: 16 列 × 32 层整数格 (tile = 56m × 128m, 3.5m 开间 × 4m 层高)
+    g.fillStyle = '#4c5d6d'; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 8) {
+      const rowTone = 0.88 + hash2(y, 3, 21) * 0.26;
       for (let x = 0; x < w; x += 8) {
         const v = hash2(x, y, 31);
-        const tone = rowTone * (0.90 + v * 0.22);
-        const warm = v > 0.86 ? 8 : 0;
-        g.fillStyle = `rgb(${Math.round(188 * tone + warm)},${Math.round(212 * tone + warm * 0.6)},${Math.round(230 * tone)})`;
-        g.fillRect(x + 0.8, y + 0.8, 6.6, 4.6);
-        if (hash2(x, y, 77) > 0.58) {
+        const tone = rowTone * (0.66 + v * 0.62);
+        const warm = v > 0.9 ? 14 : 0;
+        g.fillStyle = `rgb(${Math.round(146 * tone + warm)},${Math.round(164 * tone + warm * 0.6)},${Math.round(180 * tone)})`;
+        g.fillRect(x + 1, y + 1, 6, 6);
+        g.fillStyle = 'rgba(255,255,255,0.10)'; g.fillRect(x + 1, y + 1, 6, 2);
+        if (hash2(x, y, 77) > 0.78) {
           ge.fillStyle = hash2(x, y, 91) > 0.42 ? '#ffd9a0' : '#cfe2ff';
-          ge.fillRect(x + 0.8, y + 0.8, 6.6, 4.6);
+          ge.fillRect(x + 1, y + 1, 6, 6);
         }
       }
-      // 楼层横梁
-      g.fillStyle = 'rgba(72,92,114,0.45)'; g.fillRect(0, y + 5, w, 1.2);
-      // 高光反射条
-      if (y % 24 === 0) { g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(0, y, w, 2); }
+      g.fillStyle = 'rgba(32,42,54,0.85)'; g.fillRect(0, y + 7, w, 1);
+      if (y % 32 === 0) { g.fillStyle = 'rgba(255,255,255,0.14)'; g.fillRect(0, y, w, 1); }
     }
-    for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(76,96,118,0.34)'; g.fillRect(x, 0, 1.1, h); }
+    for (let x = 0; x < w; x += 8) { g.fillStyle = 'rgba(30,40,52,0.75)'; g.fillRect(x, 0, 1, h); }
+    for (let x = 0; x < w; x += 32) { g.fillStyle = 'rgba(24,32,42,0.85)'; g.fillRect(x, 0, 1.6, h); }
   } else if (kind === 'windows') {
-    // 中层住宅/办公楼: 砖墙 + 窗格 + 阳台阴影
-    g.fillStyle = '#c9c2b4'; g.fillRect(0, 0, w, h);
-    g.fillStyle = 'rgba(255,255,255,0.07)'; g.fillRect(0, 0, w, 10);
-    for (let y = 8; y < h - 8; y += 22) {
-      // 层间线
-      g.fillStyle = 'rgba(0,0,0,0.10)'; g.fillRect(0, y + 17, w, 2.5);
-      for (let x = 8; x < w - 8; x += 20) {
-        g.fillStyle = '#4a5560'; g.fillRect(x, y, 12, 14);
-        g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x, y, 12, 3);
-        g.fillStyle = 'rgba(0,0,0,0.22)'; g.fillRect(x - 2, y + 15, 16, 2.2);
-        if (hash2(x, y, 77) > 0.5) {
+    // 中层住宅/办公楼: 8 列 × 16 层整数格 (tile = 28m × 48m, 3.5m 开间 × 3m 层高)
+    g.fillStyle = '#d4cec2'; g.fillRect(0, 0, w, h);
+    for (let y = 0; y < h; y += 16) {
+      g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(0, y + 14, w, 1.5);
+      for (let x = 0; x < w; x += 16) {
+        const wx = x + 3, wy = y + 3;
+        g.fillStyle = '#3e4a56'; g.fillRect(wx, wy, 10, 10);
+        g.fillStyle = 'rgba(255,255,255,0.30)'; g.fillRect(wx, wy, 10, 2);
+        g.fillStyle = 'rgba(0,0,0,0.20)'; g.fillRect(x + 1.5, y + 13, 13, 1.5);
+        if (hash2(x, y, 77) > 0.78) {
           ge.fillStyle = hash2(x, y, 91) > 0.3 ? '#ffd9a0' : '#cfe2ff';
-          ge.fillRect(x, y, 12, 14);
+          ge.fillRect(wx, wy, 10, 10);
         }
       }
     }
@@ -112,6 +111,10 @@ function facadeCanvas(kind) {
   }
   const map = new THREE.CanvasTexture(c); map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 8;
   const emissive = new THREE.CanvasTexture(e); emissive.colorSpace = THREE.SRGBColorSpace;
+  if (kind === 'glass' || kind === 'windows') {
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    emissive.wrapS = emissive.wrapT = THREE.RepeatWrapping;
+  }
   return { map, emissive };
 }
 
@@ -126,7 +129,7 @@ export function makeTextures() {
 const WALL_MID = [0xe8e4da, 0xd8d0c0, 0xc8d0d8, 0xd8b8b0, 0xa8c8c0, 0xb8c8d8, 0xe0d8c8, 0xa85a48, 0x9ab0a8, 0xd0c8b8];
 const WALL_HOUSE = [0xf0ead8, 0xe8d8c0, 0xd8e0e0, 0xe8c8b8, 0xc8d8c0, 0xf0f0ea, 0xe0c8d0, 0xd0d8e0];
 const ROOF_HOUSE = [0xa85a48, 0x8a9098, 0x6a9a92, 0xc47a58, 0x707880, 0x96a2aa, 0xb87a66, 0x5f8a82];
-const GLASS_TINT = [0xeef4f8, 0xd6e4f0, 0xc0d4e4, 0xf2eee2, 0xb4cedc, 0xe0e8ea, 0xa6c2d8, 0xf6f2e6, 0xd2dbd0, 0x9ec0cc];
+const GLASS_TINT = [0xf2f5f7, 0xd8dee4, 0xbec8d2, 0xf4efe4, 0xb2bec8, 0xe4e8ea, 0x9aa8b4, 0xece6da, 0xc4ccc6, 0x8e9ca8];
 const CAR_COLORS = [0x9a4a42, 0xb89a5a, 0x5a7a78, 0x6a7a5a, 0x4a6080, 0xd8d4cc, 0xa86a4a, 0x6a5a70, 0x2a2e34, 0xb0aca4];
 const BROAD_TINTS = [0xffffff, 0xedf5dc, 0xdfeecc, 0xf4f6e2, 0xd4e8c4, 0xe6f0d0, 0xf4e6c4, 0xe2edd6];
 const SPRUCE_TINTS = [0xffffff, 0xe6f0d8, 0xccdcc0, 0xf2f6e6, 0xb9d0b4, 0xd6e2c6];
@@ -150,7 +153,7 @@ export function roofGeometry() {
 }
 
 /* ---------------- 单元格生成 ---------------- */
-export function genCell(sc, cx, cz, out) {
+function genCellRaw(sc, cx, cz, out) {
   const X0 = cx * CELL, Z0 = cz * CELL;
   const seed = sc.seed;
   const h0 = hash2(cx, cz, seed + 13);
@@ -166,6 +169,36 @@ export function genCell(sc, cx, cz, out) {
     return;
   }
   genNatureCell(sc, cx, cz, X0, Z0, h0, out);
+}
+
+export function genCell(sc, cx, cz, out) {
+  genCellRaw(sc, cx, cz, out);
+  const ap = airportInfo(sc);
+  const rxLim = ap.coreHW + 18, rzLim = ap.coreHL + 18;
+  const treeKeys = { spruce: 1, larch: 1, birch: 1, broadleaf: 1, snowspruce: 1, palm: 1 };
+  for (const k in out) {
+    const arr = out[k];
+    if (!Array.isArray(arr) || !arr.length) continue;
+    const isTree = !!treeKeys[k];
+    let w = 0;
+    for (let i = 0; i < arr.length; i++) {
+      const r = arr[i];
+      if (r.vert !== undefined && r.ox !== undefined) {
+        // 车流记录: lane/pos0 + ox/oz
+        const px = r.vert ? r.lane : r.ox + r.pos0;
+        const pz = r.vert ? r.oz + r.pos0 : r.lane;
+        if (Math.abs(wrapDelta(px - ap.x)) < rxLim && Math.abs(wrapDelta(pz - ap.z)) < rzLim) continue;
+      } else if (r.x !== undefined && r.z !== undefined) {
+        const hx = (r.sx || 0) * 0.5, hz = (r.sz != null ? r.sz : r.sx || 0) * 0.5;
+        const ax = Math.abs(wrapDelta(r.x - ap.x)), az = Math.abs(wrapDelta(r.z - ap.z));
+        if (ax < rxLim + hx + (isTree ? 45 : 0) && az < rzLim + hz + (isTree ? 40 : 0)) continue;
+        // 跑道两端进近/起飞净空走廊: 清除走廊内树木避免进近视角剪影压住跑道面
+        if (isTree && ax < 105 + hx && az < ap.len * 0.5 + 1050) continue;
+      }
+      arr[w++] = r;
+    }
+    arr.length = w;
+  }
 }
 
 function road(sc, x, z, len, vertical, out, y) {

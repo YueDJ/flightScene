@@ -3,14 +3,57 @@ import { hash2, clamp } from './noise.js';
 
 /* ---------- 程序化树木贴图 (Canvas) 与十字面片几何 ---------- */
 
-function makeTex(draw) {
+function drawTopCanopy(g, pal, seed, snow = false, palm = false) {
+  // 画布底部 1/4 (逻辑 y∈[384,512]) 画两团带透明边缘的俯视冠簇, 供水平面片采样
+  const centers = [[64, 448], [192, 448]];
+  for (let p = 0; p < 2; p++) {
+    const [cx, cy] = centers[p];
+    if (palm) {
+      g.strokeStyle = '#2e5228'; g.lineWidth = 4; g.lineCap = 'round';
+      for (let f = 0; f < 13; f++) {
+        const a = (f / 13) * Math.PI * 2 + hash2(f, p, seed) * 0.3;
+        g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(a) * 30, cy + Math.sin(a) * 25); g.stroke();
+      }
+    }
+    if (snow) {
+      // 先铺一圈深绿针叶底, 避免全白像纸片
+      for (let i = 0; i < 34; i++) {
+        const a = hash2(i, p * 7, seed + 1) * Math.PI * 2;
+        const r = Math.pow(hash2(i, p * 7 + 1, seed + 1), 0.6) * 30;
+        g.fillStyle = `hsl(${152 + hash2(i, 3, seed) * 12},34%,${20 + hash2(i, 4, seed) * 10}%)`;
+        g.beginPath(); g.arc(cx + Math.cos(a) * r, cy + Math.sin(a) * r * 0.88, 6 + hash2(i, 5, seed) * 5, 0, 6.3); g.fill();
+      }
+    }
+    for (let i = 0; i < 52; i++) {
+      const a = hash2(i, p * 13, seed + 2) * Math.PI * 2;
+      const r = Math.pow(hash2(i, p * 13 + 1, seed + 2), 0.62) * (snow ? 26 : 31);
+      const bx = cx + Math.cos(a) * r, by = cy + Math.sin(a) * r * 0.88;
+      const pc = pal[Math.floor(hash2(i, p * 3 + 2, seed + 3) * pal.length)];
+      let l = pc[2] * (0.78 + (1 - r / 34) * 0.42 + hash2(i, 8, seed) * 0.3);
+      if (snow) {
+        g.fillStyle = `hsla(208,28%,${85 + hash2(i, 9, seed) * 11}%,0.97)`;
+      } else {
+        g.fillStyle = `hsl(${pc[0] + (hash2(i, 10, seed) - 0.5) * 12},${pc[1]}%,${Math.min(52, l)}%)`;
+      }
+      g.beginPath();
+      g.ellipse(bx, by, 6 + hash2(i, 11, seed) * 7, 5 + hash2(i, 12, seed) * 5, a, 0, 6.3);
+      g.fill();
+    }
+  }
+}
+
+function makeTex(draw, canopy = null) {
   const W = 512, H = 1024;
   const c = document.createElement('canvas'); c.width = W; c.height = H;
   const g = c.getContext('2d');
   g.clearRect(0, 0, W, H);
-  // 绘图逻辑坐标固定为 256×512, 通过缩放输出 2× 分辨率贴图, 近景树冠更清晰
+  // 绘图逻辑坐标固定为 256×512, 通过缩放输出 2× 分辨率贴图; 上 3/4 侧视, 下 1/4 俯视冠簇
   g.scale(W / 256, H / 512);
+  g.save();
+  g.scale(1, 0.75);
   draw(g, 256, 512);
+  g.restore();
+  if (canopy) drawTopCanopy(g, canopy.pal, canopy.seed, canopy.snow, canopy.palm);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 4;
@@ -57,8 +100,8 @@ function drawConifer(g, W, H, o) {
           const bx = x0 + (x1 - x0) * u;
           const by = yb + (y1 - yb) * u + (hash2(i * 17 + k, hs + b, o.seed + 6) - 0.5) * (6 + u * 10);
           const c2 = pal[Math.floor(hash2(i * 7 + k, hs + b * 2, o.seed + 7) * pal.length)];
-          const l = c2[2] * (0.72 + hash2(i * 5 + k, hs, o.seed + 8) * 0.62);
-          g.strokeStyle = `hsl(${c2[0] + (hash2(k, i, o.seed + 12) - 0.5) * 10},${c2[1]}%,${Math.min(48, l)}%)`;
+          const l = c2[2] * (0.78 + hash2(i * 5 + k, hs, o.seed + 8) * 0.68);
+          g.strokeStyle = `hsl(${c2[0] + (hash2(k, i, o.seed + 12) - 0.5) * 10},${c2[1]}%,${Math.min(54, l)}%)`;
           g.lineWidth = 1.6 + hash2(i + k, hs, o.seed + 9) * 1.8;
           g.lineCap = 'round';
           const baseA = Math.atan2(y1 - yb, x1 - x0);
@@ -165,41 +208,42 @@ function drawBroadleaf(g, W, H) {
 
 function drawSnowSpruce(g, W, H) {
   drawConifer(g, W, H, {
-    seed: 41, tiers: 26, topY: 16, baseY: 494, maxHalf: 112, wPow: 0.84, droop: 0.28, lift: 3, gap: 0.07, needles: 12, needleLen: 12,
+    seed: 41, tiers: 26, topY: 16, baseY: 494, maxHalf: 116, wPow: 0.84, droop: 0.28, lift: 3, gap: 0.05, needles: 12, needleLen: 12,
     trunk: '#2f2822',
-    palette: [[152, 26, 20], [158, 24, 24], [146, 28, 22], [162, 22, 19], [150, 26, 27], [142, 28, 23]],
+    palette: [[156, 38, 24], [150, 36, 27], [164, 36, 22], [146, 40, 29], [158, 38, 25], [148, 38, 26]],
   });
   const cx = W / 2;
   const T = 26;
   for (let i = T - 1; i >= 0; i--) {
     const t = i / (T - 1);
     const y = 16 + Math.pow(t, 1.04) * (494 - 16);
-    const half = 5 + Math.pow(t, 0.84) * 112;
+    const half = 5 + Math.pow(t, 0.84) * 116;
     for (const side of [-1, 1]) {
       const hs = side > 0 ? 3 : 5;
       for (let b = 0; b < 2; b++) {
         const rr = hash2(i * 2 + b, hs, 42);
-        if (rr < 0.07) continue;
+        if (rr < 0.05) continue;
         const w = half * (0.62 + hash2(i * 3 + b, hs, 43) * 0.55) * (b === 0 ? 1 : 0.72);
         const yb = y + (b === 0 ? 0 : 5) - 2;
         const droop = 0.28 * w * (0.55 + hash2(i * 5 + b, hs, 44) * 0.7);
-        // 枝条上缘积雪团块
-        const ns = 2 + (hash2(i, hs + b, 45) > 0.5 ? 1 : 0);
+        // 枝条上缘积雪团块: 不透明亮雪 + 下缘冷蓝阴影, 避免半透明灰混
+        const ns = 2 + (hash2(i, hs + b, 45) > 0.4 ? 1 : 0);
         for (let k = 0; k < ns; k++) {
-          const u = 0.16 + hash2(i * 7 + k, hs + b, 46) * 0.74;
+          const u = 0.14 + hash2(i * 7 + k, hs + b, 46) * 0.76;
           const sx = cx + side * (2 + (w - 2) * u);
           const sy = yb + droop * u - 2.5;
-          const rw = 5 + w * 0.17 * (0.5 + hash2(i + k, hs + b, 47));
-          const rh = 2.6 + hash2(i * 3 + k, hs, 48) * 2.6;
-          const l = 86 + hash2(i + k, hs * 2 + b, 49) * 10;
-          g.fillStyle = `hsla(${200 + hash2(k, i, 50) * 12},${16 + hash2(k, i, 51) * 12}%,${l}%,${0.82 + hash2(k, i, 52) * 0.15})`;
+          const rw = 5.5 + w * 0.18 * (0.5 + hash2(i + k, hs + b, 47));
+          const rh = 2.8 + hash2(i * 3 + k, hs, 48) * 2.8;
+          g.fillStyle = 'rgba(188,214,236,0.95)';
+          g.beginPath(); g.ellipse(sx, sy + rh * 0.32, rw, rh * 0.85, side * 0.18, 0, 6.3); g.fill();
+          g.fillStyle = `hsla(205,32%,${89 + hash2(i + k, hs * 2 + b, 49) * 8}%,0.98)`;
           g.beginPath(); g.ellipse(sx, sy, rw, rh, side * 0.18, 0, 6.3); g.fill();
         }
       }
     }
   }
   // 树尖积雪
-  g.fillStyle = 'rgba(240,246,252,0.9)';
+  g.fillStyle = 'rgba(242,248,255,0.97)';
   g.beginPath(); g.ellipse(cx, 22, 7, 11, 0, 0, 6.3); g.fill();
 }
 
@@ -265,8 +309,8 @@ export function spruceTexture() {
   return makeTex((g, W, H) => drawConifer(g, W, H, {
     seed: 11, tiers: 28, topY: 14, baseY: 494, maxHalf: 118, wPow: 0.82, droop: 0.30, lift: 3, gap: 0.06, needles: 13, needleLen: 13,
     trunk: '#3a2f25',
-    palette: [[136, 30, 27], [140, 28, 31], [130, 32, 29], [146, 26, 25], [133, 29, 34], [142, 31, 28]],
-  }));
+    palette: [[136, 34, 28], [142, 32, 32], [130, 36, 29], [146, 30, 27], [133, 33, 34], [142, 33, 30]],
+  }), { pal: [[136, 34, 28], [142, 32, 32], [130, 36, 29]], seed: 111 });
 }
 
 export function larchTexture() {
@@ -274,43 +318,50 @@ export function larchTexture() {
     seed: 23, tiers: 24, topY: 20, baseY: 492, maxHalf: 102, wPow: 0.86, droop: 0.25, lift: 5, gap: 0.11, needles: 10, needleLen: 10,
     trunk: '#6a5a4a',
     palette: [[86, 42, 40], [92, 38, 46], [80, 44, 38], [96, 36, 50], [88, 40, 42]],
-  }));
+  }), { pal: [[86, 42, 40], [92, 38, 46], [88, 40, 42]], seed: 222 });
 }
 
 export function birchTexture() {
-  return makeTex((g, W, H) => drawBirch(g, W, H));
+  return makeTex((g, W, H) => drawBirch(g, W, H), { pal: [[82, 50, 38], [76, 54, 44], [88, 46, 34]], seed: 333 });
 }
 
 export function broadleafTexture() {
-  return makeTex((g, W, H) => drawBroadleaf(g, W, H));
+  return makeTex((g, W, H) => drawBroadleaf(g, W, H), { pal: [[102, 34, 19], [108, 32, 25], [96, 38, 23]], seed: 444 });
 }
 
 export function snowSpruceTexture() {
-  return makeTex((g, W, H) => drawSnowSpruce(g, W, H));
+  return makeTex((g, W, H) => drawSnowSpruce(g, W, H), { pal: [[156, 38, 24]], seed: 555, snow: true });
 }
 
 export function palmTexture() {
-  return makeTex((g, W, H) => drawPalm(g, W, H));
+  return makeTex((g, W, H) => drawPalm(g, W, H), { pal: [[96, 42, 28], [108, 40, 30]], seed: 666, palm: true });
 }
 
-/* 三片交叉面片 (0°/60°/120°): 每片正反两向 → 12 三角面; 法线朝上, 受光柔和像体积树冠, 高空俯视轮廓更饱满 */
+/* 2 竖片面 (UV 上 3/4 侧视) + 2 水平冠幅片 (UV 下 1/4 俯视冠团), 单绕序配合 DoubleSide 共 8 三角面 */
 export function crossTreeGeometry() {
   const pos = [], uv = [], nor = [], idx = [];
-  for (const ang of [0, Math.PI / 3, Math.PI * 2 / 3]) {
-    const c = Math.cos(ang), s = Math.sin(ang);
+  const quad = (pts, uvs, n) => {
     const base = pos.length / 3;
-    const corners = [[-0.5, 0], [0.5, 0], [0.5, 2], [-0.5, 2]];
-    const uvs = [[0, 0], [1, 0], [1, 1], [0, 1]];
     for (let k = 0; k < 4; k++) {
-      const lx = corners[k][0], ly = corners[k][1];
-      const x = lx * c, z = -lx * s;
-      pos.push(x, ly, z);
+      pos.push(pts[k][0], pts[k][1], pts[k][2]);
       uv.push(uvs[k][0], uvs[k][1]);
-      const il = 1 / Math.hypot(x * 0.3, 1, z * 0.3);
-      nor.push(x * 0.3 * il, il, z * 0.3 * il);
+      nor.push(n[0], n[1], n[2]);
     }
     idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
-    idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+  };
+  for (const ang of [0, Math.PI / 2]) {
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const p = [[-0.5, 0], [0.5, 0], [0.5, 2], [-0.5, 2]].map(([lx, ly]) => [lx * c, ly, -lx * s]);
+    quad(p, [[0, 0.25], [1, 0.25], [1, 1], [0, 1]], [0, 1, 0]);
+  }
+  const hQuads = [
+    { ang: Math.PI / 4, y: 1.15, s: 0.95, u0: 0.06, u1: 0.44 },
+    { ang: -Math.PI / 4, y: 0.82, s: 0.85, u0: 0.56, u1: 0.94 },
+  ];
+  for (const q of hQuads) {
+    const c = Math.cos(q.ang), s = Math.sin(q.ang);
+    const pts = [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]].map(([lx, lz]) => [lx * q.s * c - lz * q.s * s, q.y, lx * q.s * s + lz * q.s * c]);
+    quad(pts, [[q.u0, 0.02], [q.u1, 0.02], [q.u1, 0.23], [q.u0, 0.23]], [0, 1, 0]);
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
@@ -320,7 +371,7 @@ export function crossTreeGeometry() {
   return geo;
 }
 
-/* 树冠随风轻摆 */
+/* 树冠随风轻摆 (用几何高度 position.y 而非 uv.y, 避免水平面片采样底部 UV 时摆动错位) */
 export function addTreeSway(mat, uTime) {
   mat.onBeforeCompile = shader => {
     shader.uniforms.uTime = uTime;
@@ -330,8 +381,10 @@ export function addTreeSway(mat, uTime) {
       #ifdef USE_INSTANCING
         float swPh = instanceMatrix[3].x * 0.21 + instanceMatrix[3].z * 0.27;
         float sw = sin(uTime * 1.35 + swPh) * 0.028 + sin(uTime * 2.7 + swPh * 1.7) * 0.012;
-        transformed.x += sw * uv.y * uv.y;
+        float hgt = clamp(position.y * 0.5, 0.0, 1.0);
+        transformed.x += sw * hgt * hgt;
       #endif`
     );
   };
+  mat.customProgramCacheKey = () => 'tw-tree-sway-v3';
 }

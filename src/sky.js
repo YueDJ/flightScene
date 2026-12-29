@@ -15,6 +15,7 @@ uniform vec3 uZenith; uniform vec3 uHorizon; uniform vec3 uSunColor;
 uniform vec3 uSunDir; uniform vec3 uMoonDir;
 uniform float uNight; uniform float uSunEl;
 uniform vec3 uCamPos; uniform float uCloudCov; uniform float uCloudOn; uniform float uCloudT; uniform float uRefl;
+uniform sampler2D uCloudTex; uniform float uCloudSteps;
 float hash(vec3 p){ p = fract(p*0.3183099 + vec3(0.1,0.2,0.3)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float clHash(vec2 p){ p = fract(p*vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x*p.y); }
 float clNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -22,6 +23,25 @@ float clNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
   return mix(mix(a,b,f.x), mix(c,d,f.x), f.y); }
 float clFbm2(vec2 p){ float v = 0.5*clNoise(p); p = p*2.03 + vec2(11.3, 7.1); v += 0.25*clNoise(p); return v / 0.75; }
 float clFbm3(vec2 p){ float v = 0.5*clNoise(p); p = p*2.03 + vec2(11.3, 7.1); v += 0.25*clNoise(p); p = p*2.03 + vec2(3.7, 9.2); v += 0.125*clNoise(p); return v / 0.875; }
+
+// 体积云密度: 预生成可平铺多通道噪声, 低频团簇 + 随高度偏移切片形成准 3D 侵蚀细节
+float cloudDensity(vec2 wp, float hf, float cov, float detail) {
+  vec2 uv = wp * 0.000082;
+  float n1 = texture2D(uCloudTex, uv + vec2(hf * 0.065, -hf * 0.045)).r;
+  float n2 = texture2D(uCloudTex, uv * 2.07 + vec2(0.31, 0.57) - vec2(hf * 0.09, hf * 0.07)).g;
+  float base = n1 * 0.64 + n2 * 0.36;
+  float lo = mix(0.655, 0.375, clamp(cov, 0.0, 1.0));
+  float topH = 0.40 + base * 0.56;
+  float prof = smoothstep(0.0, 0.09, hf) * (1.0 - smoothstep(topH * 0.55, topH, hf));
+  float d = (base - lo) * 2.9 * prof;
+  if (d <= 0.001) return 0.0;
+  if (detail > 0.5) {
+    float dn = texture2D(uCloudTex, wp * 0.00043 + vec2(hf * 0.19, -hf * 0.13)).b;
+    float dn2 = texture2D(uCloudTex, wp * 0.0012 - vec2(hf * 0.24, hf * 0.17)).a;
+    d += ((dn - 0.5) * 0.62 + (dn2 - 0.5) * 0.30) * prof * clamp(d * 6.0 + 0.25, 0.0, 1.0);
+  }
+  return clamp(d, 0.0, 1.0);
+}
 void main(){
   vec3 d = normalize(vDir);
   float up = clamp(d.y, 0.0, 1.0);
@@ -85,34 +105,46 @@ void main(){
       }
     }
   }
-  // 程序化积云层 (旗舰场景): 视线投影到高空平面, 世界锚定并随风漂移, 沿太阳方向差分求受光
-  if (uCloudOn > 0.5 && d.y > 0.004) {
-    float tHit = (4200.0 - uCamPos.y) / max(d.y, 0.004);
-    vec2 cp = uCamPos.xz + d.xz * tHit - vec2(uCloudT * 8.0, uCloudT * 3.0);
-    vec2 q = cp * 0.00012;
-    vec2 wq = vec2(clFbm2(q * 1.4 + vec2(3.7, 1.9)), clFbm2(q * 1.4 + vec2(8.3, 5.2))) - 0.5;
-    vec2 qq = q + wq * 0.22;
-    float base = clFbm3(qq * 1.5);
-    float puff = clNoise(qq * 6.0 + vec2(1.7, 4.2)) * 0.58 + clNoise(qq * 13.0 + vec2(5.3, 2.1)) * 0.42;
-    float n = mix(base, puff, 0.26);
-    float lo = mix(0.55, 0.29, clamp(uCloudCov, 0.0, 1.0));
-    float ero = clNoise(qq * 19.0 + vec2(9.1, 3.3));
-    float den = smoothstep(lo, lo + 0.095, n + (ero - 0.5) * 0.06);
-    if (den > 0.001) {
-      vec2 sXZ = normalize(uSunDir.xz + vec2(1e-4, 1e-4));
-      vec2 q2 = qq + sXZ * 0.072;
-      float base2 = clFbm3(q2 * 1.5);
-      float puff2 = clNoise(q2 * 6.0 + vec2(1.7, 4.2)) * 0.58 + clNoise(q2 * 13.0 + vec2(5.3, 2.1)) * 0.42;
-      float n2 = mix(base2, puff2, 0.26);
-      float lit = clamp(0.18 + (n - n2) * 7.2 + den * 0.44, 0.0, 1.0);
-      vec3 litC = mix(uSunColor, vec3(1.0), 0.5) * 1.12;
-      vec3 shadeC = mix(uHorizon, uZenith, 0.42) * 0.62;
-      vec3 clCol = mix(shadeC, litC, lit);
-      clCol += uSunColor * pow(max(dot(d, uSunDir), 0.0), 10.0) * 0.26 * den;
-      clCol *= 1.0 - uNight * 0.86;
-      float hf = smoothstep(0.032, 0.125, d.y);
-      float ff = 1.0 - smoothstep(38000.0, 90000.0, tHit);
-      col = mix(col, clCol, clamp(den * hf * ff * 0.95, 0.0, 1.0));
+  // 体积积云: 1850~3850m slab raymarch, 自阴影 + Beer-Lambert 透射 + 银边前向散射
+  if (uCloudOn > 0.5 && d.y > 0.012 && uCloudCov > 0.01) {
+    const float CB = 1850.0, CT = 3850.0;
+    float dy = max(d.y, 0.012);
+    float tA = (CB - uCamPos.y) / dy, tB = (CT - uCamPos.y) / dy;
+    float t0 = max(0.0, min(tA, tB));
+    float t1 = max(tA, tB);
+    float fadeH = smoothstep(0.016, 0.085, d.y) * (1.0 - smoothstep(26000.0, 52000.0, t0));
+    if (t1 > t0 && fadeH > 0.002) {
+      float dtStep = min(min(t1 - t0, 26000.0) / uCloudSteps, 820.0);
+      float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      vec2 wind = vec2(uCloudT * 9.0, uCloudT * 3.4);
+      float T = 1.0;
+      vec3 acc = vec3(0.0);
+      float fwd = pow(max(sd, 0.0), 9.0);
+      float sunUp = smoothstep(-0.06, 0.08, uSunDir.y);
+      for (int i = 0; i < 16; i++) {
+        if (float(i) >= uCloudSteps || T < 0.035) break;
+        float t = t0 + (float(i) + jit) * dtStep;
+        vec3 p = uCamPos + d * t;
+        float hf = clamp((p.y - CB) / (CT - CB), 0.0, 1.0);
+        vec2 wp = p.xz - wind;
+        float den = cloudDensity(wp, hf, uCloudCov, 1.0);
+        if (den > 0.003) {
+          float denS = cloudDensity(wp + uSunDir.xz * 290.0, clamp(hf + uSunDir.y * 290.0 / (CT - CB), 0.0, 1.0), uCloudCov, 0.0);
+          float beer = exp(-denS * 3.4) * sunUp;
+          float powder = 1.0 - exp(-den * 4.2);
+          vec3 litC = mix(uSunColor, vec3(1.0), 0.32) * 1.34;
+          vec3 ambC = mix(uHorizon * 0.50, uZenith * 0.50, 0.30 + 0.45 * hf);
+          float shadeK = clamp(mix(0.16, 1.0, pow(hf, 0.82)) * (0.30 + 0.70 * beer) + 0.10 * powder, 0.0, 1.0);
+          vec3 cCol = mix(ambC, litC, shadeK);
+          cCol += uSunColor * fwd * 0.42 * beer * powder;
+          cCol *= mix(0.22, 1.0, sunUp);
+          float alpha = clamp(1.0 - exp(-den * dtStep * 0.0115), 0.0, 1.0);
+          acc += T * cCol * alpha;
+          T *= 1.0 - alpha;
+        }
+      }
+      acc *= 1.0 - uNight * 0.88;
+      col = col * mix(1.0, T, fadeH) + acc * fadeH;
     }
   }
   gl_FragColor = vec4(col, 1.0);
@@ -149,14 +181,55 @@ export function skyPalette(elDeg) {
   };
 }
 
+function makeCloudNoiseTex() {
+  const S = 256;
+  const data = new Uint8Array(S * S * 4);
+  const h2 = (x, y, s) => {
+    let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041)) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const tileVN = (u, v, freq, seed) => {
+    const x = u * freq, y = v * freq;
+    const xi = Math.floor(x), yi = Math.floor(y);
+    const xf = x - xi, yf = y - yi;
+    const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf);
+    const w = n => ((n % freq) + freq) % freq;
+    const x0 = w(xi), x1 = w(xi + 1), y0 = w(yi), y1 = w(yi + 1);
+    const a = h2(x0, y0, seed), b = h2(x1, y0, seed), c = h2(x0, y1, seed), d = h2(x1, y1, seed);
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+  };
+  const fbm = (u, v, baseF, oct, seed) => {
+    let s = 0, amp = 0.5, norm = 0, f = baseF;
+    for (let o = 0; o < oct; o++) { s += amp * tileVN(u, v, f, seed + o * 37); norm += amp; amp *= 0.5; f *= 2; }
+    return s / norm;
+  };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, i = (y * S + x) * 4;
+    data[i] = Math.round(clamp(fbm(u, v, 5, 5, 101), 0, 1) * 255);
+    data[i + 1] = Math.round(clamp(fbm(u, v, 7, 4, 307), 0, 1) * 255);
+    data[i + 2] = Math.round(clamp(fbm(u, v, 18, 3, 509), 0, 1) * 255);
+    data[i + 3] = Math.round(clamp(fbm(u, v, 32, 2, 733), 0, 1) * 255);
+  }
+  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = true;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 export class Sky {
   constructor(scene) {
     this.scene = scene;
+    this.cloudTex = makeCloudNoiseTex();
     this.uniforms = {
       uZenith: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() },
       uSunColor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uMoonDir: { value: new THREE.Vector3(0, -1, 0) }, uNight: { value: 0 }, uSunEl: { value: 0 },
       uCamPos: { value: new THREE.Vector3(0, 400, 0) }, uCloudCov: { value: 0.42 }, uCloudOn: { value: 0 }, uCloudT: { value: 0 }, uRefl: { value: 0 },
+      uCloudTex: { value: this.cloudTex }, uCloudSteps: { value: 12 },
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: this.uniforms,
@@ -256,8 +329,12 @@ export class Sky {
     ];
     this.scene.fog.color.setRGB(...fogC, THREE.SRGBColorSpace);
     const fogFar = scDef?.fogFar || 30000;
-    this.scene.fog.near = scDef?.fogNear != null ? lerp(scDef.fogNear + 1200, scDef.fogNear, day) : lerp(4200, 3000, day);
+    this.scene.fog.near = (scDef?.fogNear != null ? lerp(scDef.fogNear + 1200, scDef.fogNear, day) : lerp(4200, 3000, day)) * 1.8;
     this.scene.fog.far = lerp(42000, fogFar, day);
     return p;
+  }
+
+  setCloudSteps(q) {
+    this.uniforms.uCloudSteps.value = q === 'low' ? 5 : q === 'medium' ? 8 : 12;
   }
 }

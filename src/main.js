@@ -7,6 +7,8 @@ import { Aircraft, LIVERIES } from './aircraft.js';
 import { Ambience } from './audio.js';
 import { PostFX } from './post.js';
 import { CITY_SPACING, CITY_Z0 } from './metropolis.js';
+import { FlightMap } from './flightmap.js';
+import { JourneyGlobe } from './journeyglobe.js';
 
 const $ = id => document.getElementById(id);
 const CRUISE_SPEED = 40; // m/s ≈ 144 km/h · 舒缓巡航
@@ -81,6 +83,10 @@ let camPitch = -11 * Math.PI / 180, camYaw = 0, camRoll = 0;
 let camBobY = 0; // 云台式相机: 机体颠簸只保留很小比例并做阻尼, 避免整幅画面跟着抖
 const drag = { on: false, x0: 0, y0: 0, dx: 0, dy: 0 };
 
+const globe = new JourneyGlobe();
+const flightMap = new FlightMap({ S, onFinish: () => arrive(), onToast: m => toast(m) });
+flightMap.globe = globe;
+
 /* ---------------- quality / resize ---------------- */
 function applyQuality() {
   const cap = S.quality === 'low' ? 1 : S.quality === 'medium' ? 1.5 : 2;
@@ -90,12 +96,15 @@ function applyQuality() {
   post.setQuality(S.quality);
   post.setSize(window.innerWidth, window.innerHeight, pr);
   world.setQuality(S.quality);
+  sky.setCloudSteps(S.quality);
   aircraft.applyAspect(window.innerWidth / window.innerHeight);
 }
 window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   post.setSize(window.innerWidth, window.innerHeight, renderer.getPixelRatio());
   aircraft.applyAspect(window.innerWidth / window.innerHeight);
+  if (flightMap.modalOpen) flightMap._fitModalCanvas();
+  if (flightMap.arriveOpen) flightMap._sizeArMapCanvas();
 });
 
 /* ---------------- 场景卡片 SVG ---------------- */
@@ -219,6 +228,7 @@ function loadScene(id, keepProgress = false) {
   $('hudSceneEn').textContent = S.sc.en;
   $('sceneSelect').value = id;
   document.querySelectorAll('.scene-card').forEach(c => c.classList.toggle('on', c.dataset.scene === id));
+  flightMap.resetForScene(S.sc, S.offset, S.progress);
   buildRibbon();
   updateSummary();
 }
@@ -277,6 +287,8 @@ function startFlight() {
   $('controls').classList.remove('hidden');
   $('hud').classList.toggle('hidden', !S.hudOn);
   $('keys').classList.remove('hidden');
+  flightMap.continueFlight();
+  globe.resetToPlane();
   ambience.start();
   ambience.resume();
   syncPauseBtn();
@@ -295,10 +307,13 @@ function enterPreflight() {
   $('controls').classList.add('hidden');
   $('hud').classList.add('hidden');
   $('keys').classList.add('hidden');
+  flightMap.continueFlight();
+  globe.resetToPlane();
   updateSummary();
 }
 
 function arrive() {
+  if (S.mode === 'arrived') return;
   S.mode = 'arrived';
   $('arTitle').textContent = '飞行完成';
   $('arScene').textContent = `${S.sc.name} · ${S.sc.en}`;
@@ -307,6 +322,7 @@ function arrive() {
   $('arSpeed').textContent = `${Math.round(S.travel / Math.max(1, S.flightSec) * 3.6)} km/h`;
   $('arClock').textContent = fmtClock(S.solarH);
   $('arrival').classList.remove('hidden');
+  flightMap.onArrive();
   savePrefs();
 }
 
@@ -400,6 +416,7 @@ function stepSim(dt) {
     S.travel += S.speed * dt;
     S.alt += (S.speed * Math.sin(S.pitchF) - sink) * dt;
     S.alt = clamp(S.alt, ground + 110, 2650);
+    flightMap.sample();
 
     if (S.durationSec > 0 && S.flightSec >= S.durationSec) arrive();
   }
@@ -483,8 +500,13 @@ function tick(dt) {
   if (S.mode !== 'paused') stepSim(dt);
   else { aircraft.update(dt, 0.4, sky.night); aircraft.camera.getWorldPosition(camWorld); }
   updateHUD(dt);
-  world.renderReflection(aircraft.camera, renderer, S.quality, sky);
-  post.render(scene, aircraft.camera, exposure, bloom, S.elapsed);
+  flightMap.frame(dt);
+  // 星球视图下背景完全被航报遮罩覆盖, 暂停底层 3D 渲染, 把 GPU 预算留给星球
+  const globeOverlay = S.mode === 'arrived' && flightMap.arriveOpen && flightMap.arView === 'globe';
+  if (!globeOverlay) {
+    world.renderReflection(aircraft.camera, renderer, S.quality, sky);
+    post.render(scene, aircraft.camera, exposure, bloom, S.elapsed);
+  }
 }
 function frame(now) {
   requestAnimationFrame(frame);
@@ -666,15 +688,31 @@ $('btnContinue').addEventListener('click', () => {
   setDuration(0);
   S.mode = 'flying';
   $('arrival').classList.add('hidden');
+  flightMap.continueFlight();
+  globe.resetToPlane();
   syncPauseBtn();
   toast('已切换为不限时巡航 · 随时可换场景');
 });
 $('btnNewScene').addEventListener('click', enterPreflight);
+$('btnMap').addEventListener('click', () => {
+  if (flightMap.isModalOpen()) flightMap.closeModal();
+  else if (S.mode === 'flying' || S.mode === 'paused') flightMap.openModal();
+  else toast('起飞后可查看实时航图');
+});
 
 /* ---------------- 键盘 ---------------- */
 window.addEventListener('keydown', e => {
   if (e.target.tagName === 'SELECT' || e.target.tagName === 'INPUT') return;
   const k = e.key.toLowerCase();
+  if (flightMap.isModalOpen()) {
+    e.preventDefault();
+    if (k === 'n' || k === 'escape') flightMap.closeModal();
+    return;
+  }
+  if (k === 'n') {
+    if (S.mode === 'flying' || S.mode === 'paused') { flightMap.openModal(); e.preventDefault(); }
+    return;
+  }
   if (k === 'a' || k === 'arrowleft') S.input.a = true;
   if (k === 'd' || k === 'arrowright') S.input.d = true;
   if (k === 'w' || k === 'arrowup') { S.input.w = true; e.preventDefault(); }
@@ -809,7 +847,7 @@ setInterval(() => {
 }, 1000);
 
 /* ---------------- boot ---------------- */
-window.__tw = { S, renderer, scene, aircraft, world, sky, ambience, post, stepSim, tick, startFlight, enterPreflight, arrive, togglePause, screenshot, loadScene, setZen };
+window.__tw = { S, renderer, scene, aircraft, world, sky, ambience, post, stepSim, tick, startFlight, enterPreflight, arrive, togglePause, screenshot, loadScene, setZen, map: flightMap, globe };
 loadPrefs();
 aircraft.setLivery(S.livery);
 aircraft.setView(S.pitch, S.fov, window.innerWidth / window.innerHeight);

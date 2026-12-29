@@ -39,6 +39,7 @@ float twPWN(float z, int ncell, int seed){
 float twPSin(float z, float nwaves, float ph){
   return sin(z * (6.28318530718 * nwaves / TW_P) + ph);
 }
+float wrapAP(float d){ return mod(d + 24576.0, TW_P) - 24576.0; }
 float twScenicX(float z){
   int sd = int(uSeed);
   return (twPWN(z, 5, sd+900) - 0.5) * 3000.0
@@ -72,7 +73,7 @@ function roadBlock(fx) {
           float rd = abs(twW.x - ${fn}(twW.y));
           float raa = max(fwidth(rd), 0.045);
           float roadVis = 1.0 - smoothstep(7000.0, 12500.0, twDist);
-          float landM = smoothstep(0.35, 1.5, twH);
+          float landM = smoothstep(0.35, 1.5, twH) * (1.0 - airMask);
           if (rd < ${n(shoulder + 0.4)} + raa && roadVis * landM > 0.001) {
             float aspM = 1.0 - smoothstep(${n(half)} - raa, ${n(half)} + raa, rd);
             float shM = (1.0 - smoothstep(${n(shoulder)} - raa, ${n(shoulder)} + raa, rd)) * (1.0 - aspM);
@@ -223,16 +224,23 @@ export function makeTerrainDetail(mat, U, sc) {
     shader.uniforms.uCloudOff = U.uCloudOff;
     shader.uniforms.uCloudTh = U.uCloudTh;
     shader.uniforms.uCloudAmt = U.uCloudAmt;
+    shader.uniforms.uAirportPos = U.uAirportPos;
+    shader.uniforms.uAirportBox = U.uAirportBox;
+    shader.uniforms.uSunDirW = U.uSunDirW;
+    shader.uniforms.uHazeWarm = U.uHazeWarm;
     shader.vertexShader = 'attribute float aShade;\nvarying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nvarying float vTrueY;\n' + shader.vertexShader.replace(
       '#include <begin_vertex>',
       '#include <begin_vertex>\n vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n vShade = aShade;\n vWNorm = normal;\n vTrueY = position.y;'
     );
-    shader.fragmentShader = 'varying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nvarying float vTrueY;\nuniform float uSeed;\nuniform vec2 uOrigin;\nuniform sampler2D uDetail;\nuniform sampler2D uRock;\nuniform vec2 uCloudOff;\nuniform float uCloudTh;\nuniform float uCloudAmt;\n' + DETAIL_GLSL + shader.fragmentShader
+    shader.fragmentShader = 'varying vec3 vWPos;\nvarying float vShade;\nvarying vec3 vWNorm;\nvarying float vTrueY;\nuniform float uSeed;\nuniform vec2 uOrigin;\nuniform sampler2D uDetail;\nuniform sampler2D uRock;\nuniform vec2 uCloudOff;\nuniform float uCloudTh;\nuniform float uCloudAmt;\nuniform vec2 uAirportPos;\nuniform vec2 uAirportBox;\nuniform vec3 uSunDirW;\nuniform vec3 uHazeWarm;\n' + DETAIL_GLSL + shader.fragmentShader
       .replace('#include <color_fragment>', `#include <color_fragment>
         float twH = vTrueY;
         float twDist = distance(vec3(vWPos.x, twH, vWPos.z), cameraPosition);
         vec2 twW = vec2(vWPos.x + uOrigin.x, uOrigin.y - vWPos.z);
         float twSlope = clamp(1.0 - vWNorm.y, 0.0, 1.0);
+        vec2 daAir = abs(mod(twW - uAirportPos + 24576.0, 49152.0) - 24576.0);
+        float airMask = (1.0 - smoothstep(uAirportBox.x - 10.0, uAirportBox.x + 55.0, daAir.x))
+                      * (1.0 - smoothstep(uAirportBox.y - 10.0, uAirportBox.y + 45.0, daAir.y));
         diffuseColor.rgb *= vShade;
         // 多尺度地表肌理: 近景草皮/颗粒 → 中景斑块
         float twDetN = 1.0 - smoothstep(120.0, 640.0, twDist);
@@ -256,15 +264,17 @@ export function makeTerrainDetail(mat, U, sc) {
           diffuseColor.rgb += vec3(0.020, 0.012, -0.010) * (dA.g + dB.b - 1.0) * twDetF;
         }
         ${forestBlock}
-        // 岩壁: 层理 + 裂隙 + 颗粒 + 宏观色变 (u 水平, v 高程)
+        // 岩壁: 坡向连续混合 UV (避免东西/南北坡拉伸成竖条纹), 层理 + 裂隙 + 宏观色变
         float twRockN = twNoise(twW * 0.0042) - 0.5;
-        float rockM = smoothstep(${rkLo}, ${rkHi}, twSlope + twRockN * 0.045 + smoothstep(860.0, 1280.0, twH) * 0.05);
-        float rockNear = 1.0 - smoothstep(4200.0, 9000.0, twDist);
+        float rockM = smoothstep(${rkLo}, ${rkHi}, twSlope + twRockN * 0.045 + smoothstep(860.0, 1280.0, twH) * 0.05) * (1.0 - airMask);
+        float rockNear = 1.0 - smoothstep(6500.0, 13500.0, twDist);
         if (rockM * rockNear > 0.002) {
+          float wZ = abs(vWNorm.z) / max(abs(vWNorm.x) + abs(vWNorm.z), 1e-3);
+          vec2 rUV = mix(vec2(twW.y, twH), vec2(twW.x, twH), wZ);
           float rWarp = (twNoise(twW * 0.0055) - 0.5) * 36.0;
-          vec3 rA = texture2D(uRock, vec2((twW.x + twW.y * 0.6) * 0.0030 + twH * 0.0011, twH * 0.0058 + rWarp * 0.12)).rgb;
-          vec3 rB = texture2D(uRock, vec2((twW.y - twW.x * 0.5) * 0.0068, twH * 0.017 + rWarp * 0.24) + 0.37).rgb;
-          vec3 rC = texture2D(uRock, vec2((twW.x - twW.y) * 0.00085, twH * 0.0013) + 0.61).rgb;
+          vec3 rA = texture2D(uRock, vec2(rUV.x * 0.0034 + twH * 0.0009, rUV.y * 0.0058 + rWarp * 0.12)).rgb;
+          vec3 rB = texture2D(uRock, vec2(rUV.x * 0.0068 + rUV.y * 0.0012, rUV.y * 0.017 + rWarp * 0.24) + 0.37).rgb;
+          vec3 rC = texture2D(uRock, vec2(rUV.x * 0.00085, rUV.y * 0.0013) + 0.61).rgb;
           float rGrain = rA.r * 0.55 + rB.r * 0.45;
           float rStrata = rA.g * 0.56 + rB.g * 0.26 + rC.g * 0.18;
           vec3 rkCol = mix(vec3(0.040, 0.044, 0.051), vec3(0.210, 0.216, 0.228), rStrata);
@@ -279,6 +289,17 @@ export function makeTerrainDetail(mat, U, sc) {
         ${snowBlock}
         ${shoreBlock(fx.shore)}
         ${fx.fields ? fieldsBlock() : ''}
+        // 机场整平区: 修剪草坪基底 + 跑道周边细砾石道肩, 遮盖岸线/田垄/雪线色层
+        if (airMask > 0.002) {
+          float ag = twNoise(twW * 0.06) * 0.5 + twNoise(twW * 0.31) * 0.5;
+          vec3 turf = ${sc.id === 'snow'
+            ? 'mix(vec3(0.62, 0.67, 0.74), vec3(0.86, 0.89, 0.93), ag)'
+            : 'mix(vec3(0.078, 0.112, 0.048), vec3(0.148, 0.158, 0.092), ag)'};
+          float apronIn = (1.0 - smoothstep(205.0, 222.0, abs(wrapAP(twW.x - uAirportPos.x)))) *
+                          (1.0 - smoothstep(uAirportBox.y - 60.0, uAirportBox.y - 40.0, abs(wrapAP(twW.y - uAirportPos.y))));
+          turf = mix(turf, vec3(0.15, 0.155, 0.15) * (0.85 + 0.3 * ag), apronIn * 0.55);
+          diffuseColor.rgb = mix(diffuseColor.rgb, turf * vShade, airMask * 0.92);
+        }
         float roadM = 0.0;
         ${roadBlock(fx)}
         // 云影: 世界锚定的软边云影斑块 (与天空云层同步漂移)
@@ -311,16 +332,40 @@ export function makeTerrainDetail(mat, U, sc) {
             float mK = mix(0.17, 0.34, clamp((twSlopeN - 0.06) / 0.24, 0.0, 1.0)) * (1.0 - roadM * 0.9);
             gw += vec3(-(mx - m0) * mK, 0.0, -(mz - m0) * mK) * twFadeR;
           }
-          float twRockFade = smoothstep(${rkNLo}, ${rkNHi}, twSlopeN + smoothstep(860.0, 1280.0, vTrueY) * 0.05) * (1.0 - smoothstep(1100.0, 4200.0, twDist));
+          float twRockFade = smoothstep(${rkNLo}, ${rkNHi}, twSlopeN + smoothstep(860.0, 1280.0, vTrueY) * 0.05) * (1.0 - smoothstep(3200.0, 8800.0, twDist)) * (1.0 - airMask);
           if (twRockFade > 0.001) {
-            vec2 ru = vec2((twW2.x + twW2.y * 0.6) * 0.0030 + vTrueY * 0.0011, vTrueY * 0.0058);
+            float wZ2 = abs(vWNorm.z) / max(abs(vWNorm.x) + abs(vWNorm.z), 1e-3);
+            vec2 ruv2 = mix(vec2(twW2.y, vTrueY), vec2(twW2.x, vTrueY), wZ2);
+            vec2 ru = vec2(ruv2.x * 0.0034 + vTrueY * 0.0009, ruv2.y * 0.0058);
             float rr0 = texture2D(uRock, ru).r;
             float rrx = texture2D(uRock, ru + vec2(0.012, 0.0)).r;
             float rrz = texture2D(uRock, ru + vec2(0.0, 0.012)).r;
             float rK = 0.72 * twRockFade * (1.0 - roadM);
             gw += vec3(-(rrx - rr0) * rK, 0.0, -(rrz - rr0) * rK);
           }
+          // 中景坡面微起伏 (380~6000m), 消除中距山坡"塑料光滑"感
+          float twMidFade = smoothstep(180.0, 520.0, twDist) * (1.0 - smoothstep(2800.0, 6400.0, twDist)) * (1.0 - airMask);
+          if (twMidFade > 0.001) {
+            vec2 qm2 = twW2 * 0.028 + vec2(9.3, 2.8); float em2 = 0.9;
+            float e0 = twNoise(qm2), ex2 = twNoise(qm2 + vec2(em2, 0.0)), ez2 = twNoise(qm2 + vec2(0.0, em2));
+            gw += vec3(-(ex2 - e0) * 0.20, 0.0, -(ez2 - e0) * 0.20) * twMidFade;
+          }
+          gw *= 1.0 - airMask * 0.85;
           if (dot(gw, gw) > 1e-8) normal = normalize(normal + (viewMatrix * vec4(gw, 0.0)).xyz);
-        }`);
+        }`)
+      .replace('#include <fog_fragment>', `
+        #ifdef USE_FOG
+          float twFogF = smoothstep( fogNear, fogFar, vFogDepth );
+          vec2 hvd = vWPos.xz - cameraPosition.xz;
+          vec2 hdir = hvd / max(length(hvd), 1.0);
+          vec2 sdir = uSunDirW.xz / max(length(uSunDirW.xz), 1e-3);
+          float sunAz = max(dot(hdir, sdir), 0.0);
+          float lowAlt = exp(-max(twH, 0.0) * 0.0011);
+          float hF = twFogF * mix(0.58, 1.0, lowAlt);
+          vec3 warmHaze = uHazeWarm * (0.86 + 0.20 * lowAlt);
+          float sunSideM = pow(sunAz, 4.0) * 0.52 * (1.0 - smoothstep(1200.0, 3200.0, twH));
+          vec3 fCol = mix(fogColor, warmHaze, sunSideM);
+          gl_FragColor.rgb = mix( gl_FragColor.rgb, fCol, clamp(hF, 0.0, 1.0) );
+        #endif`);
   };
 }

@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { clamp, hash2, smoothstep, pNoise2, wrapDelta, wrapI, WORLD_P } from './noise.js';
-import { terrainHeight, terrainColor, WATER_Y, roadXAt } from './scenes.js';
+import { terrainHeight, terrainColor, WATER_Y, roadXAt, airportInfo, inAirportBox } from './scenes.js';
 import { CELL, genCell, makeTextures, roofGeometry } from './city.js';
+import { AirportField } from './airport.js';
 import { spruceTexture, larchTexture, birchTexture, broadleafTexture, snowSpruceTexture, palmTexture, crossTreeGeometry, addTreeSway } from './flora.js';
 import { makeTerrainDetail } from './terrainfx.js';
 import { oceanProps, oceanAnchor } from './ocean.js';
@@ -447,7 +448,7 @@ const CATS = {
   spruce:   { cap: 64000, shadow: 'cast' },
   larch:    { cap: 16000, shadow: 'cast' },
   birch:    { cap: 12000, shadow: 'cast' },
-  broadleaf:{ cap: 78000, shadow: 'cast' },
+  broadleaf:{ cap: 62000, shadow: 'cast' },
   snowspruce:{ cap: 56000, shadow: 'cast' },
   palm:     { cap: 7000,  shadow: 'cast' },
 };
@@ -483,7 +484,11 @@ export class World {
       uSeed: { value: 0 }, uOrigin: { value: new THREE.Vector2() },
       uDetail: { value: detailTexture() }, uRock: { value: rockTexture() },
       uCloudOff: { value: new THREE.Vector2() }, uCloudTh: { value: 0.55 }, uCloudAmt: { value: 0 },
+      uAirportPos: { value: new THREE.Vector2(0, 0) }, uAirportBox: { value: new THREE.Vector2(0, 0) },
+      uSunDirW: { value: new THREE.Vector3(0, 1, 0) }, uHazeWarm: { value: new THREE.Color(0.7, 0.72, 0.76) },
     };
+    this.ap = null;
+    this.airportField = null;
     this.terrainMats = {};
     this.treeTime = { value: 0 };
     this.terrainGroup = new THREE.Group();
@@ -548,7 +553,41 @@ export class World {
     const box = new THREE.BoxGeometry(1, 1, 1);
     const lambert = opts => new THREE.MeshLambertMaterial({ reflectivity: 0, ...opts });
     const crossGeo = crossTreeGeometry();
-    const treed = (tex, at) => { const m = lambert({ map: tex, alphaTest: at }); addTreeSway(m, this.treeTime); return m; };
+    const treed = (tex, at) => { const m = new THREE.MeshLambertMaterial({ map: tex, alphaTest: at, side: THREE.DoubleSide }); addTreeSway(m, this.treeTime); return m; };
+    const facadeMat = (f, kind, rough, metal) => {
+      const m = new THREE.MeshStandardMaterial({
+        map: f.map, emissive: kind === 'glass' ? 0xcfe2ff : 0xffc98a, emissiveMap: f.emissive,
+        emissiveIntensity: 0, roughness: rough, metalness: metal, envMapIntensity: kind === 'glass' ? 0.95 : 0.65,
+      });
+      const tile = kind === 'glass' ? '56.0, 128.0' : '28.0, 48.0';
+      m.onBeforeCompile = shader => {
+        shader.vertexShader = 'varying float vRoofF;\n' + shader.vertexShader.replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+            vRoofF = abs(normal.y);
+            #ifdef USE_INSTANCING
+              vec3 iSc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+            #else
+              vec3 iSc = vec3(1.0);
+            #endif
+            vec3 an = abs(normal);
+            float hCoord = an.x > 0.5 ? position.z : position.x;
+            float wDim = an.x > 0.5 ? iSc.z : iSc.x;
+            vec2 buv = vec2((hCoord + 0.5) * wDim, (position.y + 0.5) * iSc.y) / vec2(${tile});
+            #ifdef USE_MAP
+              vMapUv = buv;
+            #endif
+            #ifdef USE_EMISSIVEMAP
+              vEmissiveMapUv = buv;
+            #endif`
+        );
+        shader.fragmentShader = 'varying float vRoofF;\n' + shader.fragmentShader
+          .replace('#include <color_fragment>', '#include <color_fragment>\n diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.048, 0.052, 0.058), clamp(vRoofF, 0.0, 1.0));')
+          .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n totalEmissiveRadiance *= 1.0 - clamp(vRoofF, 0.0, 1.0);');
+      };
+      m.customProgramCacheKey = () => 'tw-facade-' + kind;
+      return m;
+    };
     const geos = {
       roadH: box, roadV: box, house: box, mid: box, tower: box, top: box, detail: box, pier: box, car: box,
       roof: roofGeometry(),
@@ -568,9 +607,9 @@ export class World {
       roadV: lambert({ map: tex.roadV }),
       house: lambert({ map: tex.house.map, emissive: 0xffc98a, emissiveMap: tex.house.emissive, emissiveIntensity: 0 }),
       roof: lambert({}),
-      mid: lambert({ map: tex.windows.map, emissive: 0xffc98a, emissiveMap: tex.windows.emissive, emissiveIntensity: 0 }),
-      tower: lambert({ map: tex.glass.map, emissive: 0xcfe2ff, emissiveMap: tex.glass.emissive, emissiveIntensity: 0 }),
-      top: lambert({ map: tex.glass.map, emissive: 0xcfe2ff, emissiveMap: tex.glass.emissive, emissiveIntensity: 0 }),
+      mid: facadeMat(tex.windows, 'mid', 0.72, 0.06),
+      tower: facadeMat(tex.glass, 'glass', 0.30, 0.34),
+      top: facadeMat(tex.glass, 'glass', 0.30, 0.34),
       detail: lambert({}),
       canopy: lambert({}),
       conifer: lambert({}),
@@ -596,7 +635,7 @@ export class World {
     const treeCut = { spruce: 1, larch: 1, birch: 1, broadleaf: 1, snowspruce: 1, palm: 1 };
     for (const [name, def] of Object.entries(CATS)) {
       const depthMat = treeCut[name]
-        ? new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mats[name].map, alphaTest: mats[name].alphaTest })
+        ? new THREE.MeshDepthMaterial({ depthPacking: THREE.RGBADepthPacking, map: mats[name].map, alphaTest: mats[name].alphaTest, side: THREE.DoubleSide })
         : null;
       const m = new THREE.InstancedMesh(geos[name], mats[name], def.cap);
       m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -756,6 +795,12 @@ export class World {
 
   setScene(sc) {
     this.scDef = sc;
+    if (this.airportField) { this.airportField.dispose(this.scene); this.airportField = null; }
+    this.ap = airportInfo(sc);
+    this.airportField = new AirportField(this.ap);
+    this.scene.add(this.airportField.group);
+    this.roadUniforms.uAirportPos.value.set(this.ap.x, this.ap.z);
+    this.roadUniforms.uAirportBox.value.set(this.ap.coreHW, this.ap.coreHL);
     this.clearTiles();
     this.sc = null;
     this.lastScatterBuild = -1; this.lastCloudBuild = -1;
@@ -1171,7 +1216,7 @@ export class World {
       const x = (scx + 0.5) * SITE + (hash2(scx, scz, seed + 882) - 0.5) * 900;
       const z = (scz + 0.5) * SITE + (hash2(scx, scz, seed + 884) - 0.5) * 900;
       const h = terrainHeight(this.scDef, x, z);
-      if (h > 5 && h < 420) info = { key, x, z, y: h };
+      if (h > 5 && h < 420 && (!this.ap || !inAirportBox(this.ap, x, z, 120, 120))) info = { key, x, z, y: h };
     }
     this.siteCache.set(key, info);
     return info;
@@ -1324,7 +1369,9 @@ export class World {
         } else if (car.vert) { x = car.lane; z = car.oz + p; ry = car.dir > 0 ? 0 : Math.PI; }
         else { x = car.ox + p; z = car.lane; ry = car.dir > 0 ? Math.PI / 2 : -Math.PI / 2; }
         this._p.set(wrapDelta(x - this.scatX), cy, -wrapDelta(z - this.scatAlong));
-        this._s.set(2.1, 1.35, 4.6);
+        const inAir = this.ap && inAirportBox(this.ap, x, z, 0, 0);
+        if (inAir) this._s.set(0, 0, 0);
+        else this._s.set(2.1, 1.35, 4.6);
         this._e.set(0, ry, 0); this._q.setFromEuler(this._e);
         this._m.compose(this._p, this._q, this._s);
         mesh.setMatrixAt(car.idx, this._m);
@@ -1361,13 +1408,16 @@ export class World {
     this.roadUniforms.uOrigin.value.set(o.offset, o.progress);
     // 云影: 与天空云层同一噪声场, 沿太阳方向投影到地面并随风漂移
     const sunY = Math.max(o.sunDir[1], 0.18);
-    const cOffX = (o.sunDir[0] / sunY) * 4200 - this.elapsed * 8;
-    const cOffZ = (o.sunDir[2] / sunY) * 4200 - this.elapsed * 3;
+    const cOffX = (o.sunDir[0] / sunY) * 2600 - this.elapsed * 9;
+    const cOffZ = (o.sunDir[2] / sunY) * 2600 - this.elapsed * 3.4;
     const cTh = 0.56 - 0.27 * clamp(this.cloudDensity, 0, 1);
     const cAmt = clamp((o.sunEl ?? 20) / 6, 0, 1) * (1 - o.night);
     this.roadUniforms.uCloudOff.value.set(cOffX, cOffZ);
     this.roadUniforms.uCloudTh.value = cTh;
     this.roadUniforms.uCloudAmt.value = cAmt;
+    this.roadUniforms.uSunDirW.value.set(...o.sunDir);
+    this.roadUniforms.uHazeWarm.value.setRGB(...o.palette.sun, THREE.SRGBColorSpace).lerp(this.scene.fog.color, 0.35).multiplyScalar(1 - o.night * 0.85);
+    if (this.airportField) this.airportField.update(o, this.renderer ? this.renderer.getPixelRatio() : 1);
     this.water.position.x = o.camPos.x; this.water.position.z = o.camPos.z;
     const wu = this.waterUniforms;
     wu.uTime.value = this.elapsed;

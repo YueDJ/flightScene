@@ -113,7 +113,7 @@ export function roadXAt(sc, z) {
 }
 
 /* ---------------- 地形高度 ---------------- */
-export function terrainHeight(sc, x, z) {
+function baseTerrainHeight(sc, x, z) {
   const seed = sc.seed;
   switch (sc.id) {
     case 'alpine': return alpineHeight(x, z, seed);
@@ -125,6 +125,78 @@ export function terrainHeight(sc, x, z) {
     case 'city': return metroHeight(x, z, seed);
   }
   return 20;
+}
+
+const AIRPORT_META = {
+  alpine: { code: 'ZALP', name: '镜湖机场' },
+  city: { code: 'ZSUN', name: '都会机场' },
+  snow: { code: 'ZFRZ', name: '冰川机场' },
+  forest: { code: 'ZEMR', name: '林海机场' },
+  ocean: { code: 'ZAZR', name: '珊瑚机场' },
+  plains: { code: 'ZGLD', name: '金穗机场' },
+  hills: { code: 'ZDSK', name: '暮色机场' },
+};
+const _apCache = new Map();
+export const AIRPORT_BLEND = 420;
+
+// 确定性选址: 只用未整平的 baseTerrainHeight, 不递归 terrainHeight; 避开城区并优先平缓陆地
+export function airportInfo(sc) {
+  const key = `${sc.id}:${sc.seed}`;
+  if (_apCache.has(key)) return _apCache.get(key);
+  const len = sc.id === 'ocean' ? 1150 : 1560;
+  const coreHW = 265, coreHL = len / 2 + 120;
+  const meta = AIRPORT_META[sc.id] || { code: 'ZGEN', name: '通用航空机场' };
+  const dxs = [-4800, -3600, -2650, -1850, -1350, 1350, 1850, 2650, 3600, 4800];
+  const dzs = [-1900, -600, 650, 1750, 3000];
+  let best = null, bestScore = Infinity;
+  for (const dx of dxs) {
+    for (const dz of dzs) {
+      const ax = dx, az = sc.startAt + dz;
+      let minH = Infinity, maxH = -Infinity, sum = 0, n = 0, under = 0, urbanN = 0;
+      for (const ox of [-20, 0, 20]) {
+        for (const oz of [-coreHL * 0.88, -coreHL * 0.45, 0, coreHL * 0.45, coreHL * 0.88]) {
+          const h = baseTerrainHeight(sc, ax + ox, az + oz);
+          if (h < minH) minH = h;
+          if (h > maxH) maxH = h;
+          sum += h; n++;
+          if (h < 2.6) under++;
+        }
+      }
+      if (sc.id === 'city') {
+        for (const oz of [-len * 0.45, 0, len * 0.45]) {
+          if (cityInfo(ax, az + oz, sc.seed).kind !== 'none') urbanN++;
+        }
+      }
+      const relief = maxH - minH;
+      let score = Math.abs(dx) * 0.85 + Math.abs(dz) * 0.35 + relief * 4.5 + (under / n) * 24000 + urbanN * 1e6;
+      if (sc.fx && sc.fx.road && Math.abs(wrapDelta(ax - roadXAt(sc, az))) < 850) score += 65000;
+      if (under / n > 0.55) score += 5e5;
+      if (minH < -18) score += 1e5;
+      if (score < bestScore) { bestScore = score; best = { x: ax, z: az, minH, meanH: sum / n }; }
+    }
+  }
+  const ap = {
+    ...meta, len, width: 46, halfW: 23,
+    x: best.x, z: best.z,
+    y: Math.round(clamp(lerp(best.minH, best.meanH, 0.6), 7.5, 38) * 10) / 10,
+    coreHW, coreHL, blend: AIRPORT_BLEND,
+  };
+  _apCache.set(key, ap);
+  return ap;
+}
+
+// 机场周期矩形包含测试 (含外扩 padX/padZ)
+export function inAirportBox(ap, x, z, padX = 0, padZ = 0) {
+  return Math.abs(wrapDelta(x - ap.x)) < ap.coreHW + padX && Math.abs(wrapDelta(z - ap.z)) < ap.coreHL + padZ;
+}
+
+export function terrainHeight(sc, x, z) {
+  const base = baseTerrainHeight(sc, x, z);
+  const ap = airportInfo(sc);
+  const dx = Math.abs(wrapDelta(x - ap.x)), dz = Math.abs(wrapDelta(z - ap.z));
+  if (dx >= ap.coreHW + ap.blend || dz >= ap.coreHL + ap.blend) return base;
+  const w = (1 - smoothstep(ap.coreHW, ap.coreHW + ap.blend, dx)) * (1 - smoothstep(ap.coreHL, ap.coreHL + ap.blend, dz));
+  return lerp(base, ap.y, w);
 }
 
 /* 是否城区(用于道路/建筑生成) */
