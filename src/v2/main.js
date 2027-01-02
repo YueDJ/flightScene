@@ -13,7 +13,7 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M6';
+const BUILD = 'v2-M7';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 
 function latLonDir(lat, lon, out) {

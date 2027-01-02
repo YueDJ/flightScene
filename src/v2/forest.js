@@ -1,6 +1,7 @@
-// 山海界 v2 · 森林（精简增量槽位版）
-// 相对旧版 forest.js：更少三角（针叶 18 / 阔叶 28 / 灌丛 20）、更小预算（CAP 2.8k/2.6k/1.2k）、
-// 三圈更近（2.0/3.6/5.2 km）、去掉凹凸细节；保留增量槽位 + swap-remove + 分帧扫描（每帧 ≤3ms）.
+// 山海界 v2 · 森林（多树种 + 生物群系选种 + 成片秋色 + 增量槽位）
+// 树种 (4 类实例网格): 1 云杉(针叶) / 2 阔叶(圆冠, 含枫/秋色) / 3 白桦(纤细浅干+黄绿冠) / 4 灌丛
+// 选种按 world.sample 的 biome / temp / moist 决定 (寒带针叶、温带针阔混交+白桦、热带雨林阔叶、干旱灌丛/稀树)
+// 叶色由实例色驱动: 冷暖色相 + 成片秋色 (低温带 + 位置相位 → 金/橙/红)
 import * as THREE from 'three';
 
 const DEG = Math.PI / 180, R2 = 180 / Math.PI;
@@ -9,15 +10,16 @@ const sstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t 
 
 const N = 150000;
 const CELL_M = (Math.PI / 2 * 6371000) / N;
-const CAPS = [2800, 2200, 1200];            // 针叶 / 阔叶 / 灌丛
+const NK = 4;
+const CAPS = [5200, 4200, 2600, 2600];      // 针叶 / 阔叶 / 白桦 / 灌丛
 const BANDS = [
-  { r: 2000, st: 1, k: 1.0, sc: 1.0, sub: 2 },
-  { r: 3600, st: 1, k: 0.72, sc: 1.4, sub: 1 },
-  { r: 5200, st: 2, k: 0.5, sc: 1.8, sub: 1 },
+  { r: 2400, st: 1, k: 1.0, sc: 1.0, sub: 2 },
+  { r: 4400, st: 1, k: 0.88, sc: 1.35, sub: 1 },
+  { r: 6400, st: 2, k: 0.64, sc: 1.75, sub: 1 },
 ];
 const BIOME_K = {
-  rainforest: 1.0, forest: 1.0, taiga: 0.95, grass: 0.75, meadow: 0.65,
-  shrub: 0.5, savanna: 0.45, tundra: 0.3, desert: 0.06, beach: 0.08, rock: 0.12, snow: 0, ice: 0, freshwater: 0,
+  rainforest: 1.0, forest: 1.0, taiga: 0.95, grass: 0.62, meadow: 0.45,
+  shrub: 0.44, savanna: 0.40, tundra: 0.34, desert: 0.05, beach: 0.06, rock: 0.10, snow: 0, ice: 0, freshwater: 0,
 };
 function twForest(x, y, z) {
   let v = 0.5;
@@ -56,22 +58,22 @@ function hash3(a, b, c) {
   h = Math.imul(h ^ (h >>> 13), 0xc2b2ae35);
   return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
 }
-const srgbLin = (c) => [Math.pow(c[0], 1.87), Math.pow(c[1], 1.87), Math.pow(c[2], 1.87)];   // 与地形顶点色同一显示空间
-// 轻微顶点扰动 (确定性): 给锥/冠边缘加一点不规则, 不再是完美对称的几何体
+// 与地形顶点色同一显示空间 (pow 1.87)
+const srgbLin = (c) => [Math.pow(c[0], 1.87), Math.pow(c[1], 1.87), Math.pow(c[2], 1.87)];
+
 function jitterGeo(geo, amp, seed) {
   const p = geo.attributes.position;
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
     const r = Math.hypot(x, z);
-    if (r < 1e-4) continue;                      // 顶点/轴线端点不动
+    if (r < 1e-4) continue;
     const a = Math.atan2(z, x);
     const k = 1 + amp * (Math.sin(a * 3.0 + seed * 1.7 + y * 0.7) * 0.6 + Math.sin(a * 5.0 - seed * 2.3 + y * 1.1) * 0.4);
-    p.setXYZ(i, x * k, y + amp * 0.35 * Math.sin(a * 2.0 + seed + x) , z * k);
+    p.setXYZ(i, x * k, y + amp * 0.35 * Math.sin(a * 2.0 + seed + x), z * k);
   }
   p.needsUpdate = true;
   return geo;
 }
-
 function buildGeo(parts) {
   let total = 0; const baked = [];
   const m = new THREE.Matrix4(), nm = new THREE.Matrix3(), v = new THREE.Vector3();
@@ -93,12 +95,9 @@ function buildGeo(parts) {
       else v.set(nor[i * 3], nor[i * 3 + 1], nor[i * 3 + 2]).applyMatrix3(nm).normalize();
       Nn[i * 3] = v.x; Nn[i * 3 + 1] = v.y; Nn[i * 3 + 2] = v.z;
     }
-    // 顶点色垂直渐变 (假 AO / 受光分层): grad=[底部系数, 顶部系数]
-    const gr = pt.grad || [1, 1];
-    const yr = Math.max(1e-4, yMax - yMin);
+    const gr = pt.grad || [1, 1], yr = Math.max(1e-4, yMax - yMin);
     for (let i = 0; i < n; i++) {
-      const t = (P[i * 3 + 1] - yMin) / yr;
-      const k = gr[0] + (gr[1] - gr[0]) * t;
+      const k = gr[0] + (gr[1] - gr[0]) * ((P[i * 3 + 1] - yMin) / yr);
       C[i * 3] = col[0] * k; C[i * 3 + 1] = col[1] * k; C[i * 3 + 2] = col[2] * k;
     }
     baked.push({ P, Nn, C, n }); total += n;
@@ -116,27 +115,33 @@ function buildGeo(parts) {
 }
 const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 const QE = (rx, ry, rz) => new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz));
+
 function makeGeos() {
-  // 云杉: 树干 + 四层错落锥冠 (每层轻微偏心/倾斜/旋角 + 边缘扰动 + 底暗顶亮) → 有层次的针叶轮廓 (32 三角)
+  // ① 云杉: 树干 + 四层错落锥冠 (28 三角) — 冷绿
   const conifer = buildGeo([
     { geo: new THREE.CylinderGeometry(0.15, 0.30, 2.3, 4, 1, true), pos: V3(0, 1.1, 0), color: [0.26, 0.20, 0.14] },
-    { geo: new THREE.ConeGeometry(1.95, 2.6, 6, 1, true), pos: V3(0.05, 2.75, -0.04), quat: QE(0.03, 0.2, 0.02), color: [0.23, 0.33, 0.22], jitter: 0.16, seed: 1, grad: [0.68, 1.06] },
-    { geo: new THREE.ConeGeometry(1.58, 2.35, 6, 1, true), pos: V3(-0.08, 3.95, 0.06), quat: QE(-0.04, 0.9, -0.03), color: [0.26, 0.37, 0.24], jitter: 0.15, seed: 2, grad: [0.72, 1.08] },
-    { geo: new THREE.ConeGeometry(1.18, 2.15, 6, 1, true), pos: V3(0.06, 5.10, -0.05), quat: QE(0.05, 0.3, 0.03), color: [0.29, 0.40, 0.26], jitter: 0.14, seed: 3, grad: [0.78, 1.10] },
-    { geo: new THREE.ConeGeometry(0.74, 1.95, 6, 1, true), pos: V3(-0.03, 6.15, 0.03), quat: QE(-0.04, 1.1, 0.0), color: [0.32, 0.43, 0.28], jitter: 0.12, seed: 4, grad: [0.84, 1.12] },
+    { geo: new THREE.ConeGeometry(1.95, 2.6, 5, 1, true), pos: V3(0.05, 2.75, -0.04), quat: QE(0.03, 0.2, 0.02), color: [0.23, 0.34, 0.23], jitter: 0.16, seed: 1, grad: [0.66, 1.06] },
+    { geo: new THREE.ConeGeometry(1.58, 2.35, 5, 1, true), pos: V3(-0.08, 3.95, 0.06), quat: QE(-0.04, 0.9, -0.03), color: [0.26, 0.38, 0.25], jitter: 0.15, seed: 2, grad: [0.72, 1.08] },
+    { geo: new THREE.ConeGeometry(1.18, 2.15, 5, 1, true), pos: V3(0.06, 5.10, -0.05), quat: QE(0.05, 0.3, 0.03), color: [0.29, 0.41, 0.27], jitter: 0.14, seed: 3, grad: [0.78, 1.10] },
+    { geo: new THREE.ConeGeometry(0.74, 1.95, 5, 1, true), pos: V3(-0.03, 6.15, 0.03), quat: QE(-0.04, 1.1, 0.0), color: [0.32, 0.44, 0.29], jitter: 0.12, seed: 4, grad: [0.84, 1.12] },
   ]);
-  // 阔叶: 树干 + 三团错落树冠 (主冠大、左上副冠、右侧小冠, 球面平滑法线 + 底暗顶亮) → 伞状饱满树冠 (70 三角)
+  // ② 阔叶: 树干 + 双团大冠 (48 三角) — 色相由实例色驱动 (绿/秋金/橙红)
   const broad = buildGeo([
-    { geo: new THREE.CylinderGeometry(0.22, 0.40, 3.1, 5, 1, true), pos: V3(0, 1.55, 0), color: [0.29, 0.22, 0.15] },
-    { geo: new THREE.IcosahedronGeometry(1.88, 0), pos: V3(0.14, 4.20, 0.06), scale: V3(1.22, 0.86, 1.12), color: [0.31, 0.41, 0.24], smooth: true, grad: [0.68, 1.08] },
-    { geo: new THREE.IcosahedronGeometry(1.42, 0), pos: V3(-0.58, 4.98, 0.34), scale: V3(1.06, 0.88, 1.02), color: [0.35, 0.45, 0.27], smooth: true, grad: [0.76, 1.10] },
-    { geo: new THREE.IcosahedronGeometry(1.12, 0), pos: V3(0.92, 4.72, -0.42), scale: V3(1.0, 0.84, 1.0), color: [0.34, 0.44, 0.26], smooth: true, grad: [0.78, 1.10] },
+    { geo: new THREE.CylinderGeometry(0.22, 0.42, 3.3, 5, 1, true), pos: V3(0, 1.65, 0), color: [0.29, 0.22, 0.15] },
+    { geo: new THREE.IcosahedronGeometry(1.95, 0), pos: V3(0.10, 4.25, 0.05), scale: V3(1.25, 0.88, 1.15), color: [0.33, 0.43, 0.25], smooth: true, grad: [0.66, 1.08] },
+    { geo: new THREE.IcosahedronGeometry(1.45, 0), pos: V3(-0.55, 5.05, 0.30), scale: V3(1.08, 0.86, 1.02), color: [0.37, 0.47, 0.27], smooth: true, grad: [0.74, 1.10] },
   ]);
-  // 灌丛: 双团压扁球 (20 三角)
+  // ③ 白桦: 纤细白干 + 修长浅黄绿冠 (50 三角)
+  const birch = buildGeo([
+    { geo: new THREE.CylinderGeometry(0.11, 0.19, 4.4, 5, 1, true), pos: V3(0, 2.2, 0), color: [0.80, 0.79, 0.72] },
+    { geo: new THREE.IcosahedronGeometry(1.30, 0), pos: V3(0.06, 5.35, 0.04), scale: V3(1.0, 1.12, 1.0), color: [0.44, 0.52, 0.27], smooth: true, grad: [0.70, 1.08] },
+    { geo: new THREE.IcosahedronGeometry(0.95, 0), pos: V3(-0.10, 6.45, -0.05), scale: V3(1.0, 1.0, 1.0), color: [0.50, 0.57, 0.30], smooth: true, grad: [0.80, 1.10] },
+  ]);
+  // ④ 灌丛: 扰动压扁球 (20 三角)
   const bush = buildGeo([
-    { geo: new THREE.IcosahedronGeometry(1.02, 0), pos: V3(0, 0.42, 0), scale: V3(1.20, 0.72, 1.20), color: [0.35, 0.44, 0.27], smooth: true, grad: [0.70, 1.06], jitter: 0.08, seed: 5 },
+    { geo: new THREE.IcosahedronGeometry(1.02, 0), pos: V3(0, 0.42, 0), scale: V3(1.20, 0.72, 1.20), color: [0.36, 0.44, 0.27], smooth: true, grad: [0.68, 1.06], jitter: 0.08, seed: 5 },
   ]);
-  return [conifer, broad, bush];
+  return [conifer, broad, birch, bush];
 }
 
 const F_VERT = `
@@ -181,16 +186,17 @@ void main() {
   lit = mix(lit, uFogCol, ff);
   gl_FragColor = vec4(lit, 1.0);
 }`;
+
 export class ForestV2 {
   constructor({ scene, world, R, env }) {
     this.world = world; this.R = R;
     this.group = new THREE.Group(); this.group.name = 'v2-forest';
     scene.add(this.group);
     const mat = new THREE.ShaderMaterial({ uniforms: env, vertexShader: F_VERT, fragmentShader: F_FRAG, side: THREE.DoubleSide, vertexColors: true });
-    this.meshes = []; this.used = [0, 0, 0]; this.owner = [[], [], []];
-    this._dirty = [false, false, false]; this._rng = [0, 1, 2].map(() => ({ min: 0x7fffffff, max: -1 }));
+    this.meshes = []; this.used = [0, 0, 0, 0]; this.owner = [[], [], [], []];
+    this._dirty = [false, false, false, false]; this._rng = [0, 1, 2, 3].map(() => ({ min: 0x7fffffff, max: -1 }));
     const geos = makeGeos();
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < NK; k++) {
       const im = new THREE.InstancedMesh(geos[k], mat, CAPS[k]);
       im.count = 0; im.frustumCulled = false; im.matrixAutoUpdate = false;
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -199,10 +205,10 @@ export class ForestV2 {
     }
     this.active = new Map(); this.cache = new Map(); this._build = null;
     this._lastDir = new THREE.Vector3(1, 0, 0); this._hasLast = false;
-    this.counts = [0, 0, 0]; this.pending = false;
+    this.counts = [0, 0, 0, 0]; this.pending = false;
     this._tf = { face: 0, u: 0, v: 0 }; this._td = { x: 0, y: 0, z: 0 }; this._td2 = { x: 0, y: 0, z: 0 };
     this._E = new THREE.Vector3(); this._N = new THREE.Vector3(); this._U = new THREE.Vector3(); this._nN = new THREE.Vector3();
-    this._qB = new THREE.Quaternion(); this._qY = new THREE.Quaternion(); this._qT = new THREE.Quaternion();
+    this._qB = new THREE.Quaternion(); this._qY = new THREE.Quaternion(); this._qT = new THREE.Quaternion(); this._qTilt = new THREE.Quaternion(); this._eul = new THREE.Euler();
     this._mB = new THREE.Matrix4(); this._m4 = new THREE.Matrix4(); this._vP = new THREE.Vector3(); this._vS = new THREE.Vector3();
     this._yAxis = new THREE.Vector3(0, 1, 0);
   }
@@ -218,21 +224,32 @@ export class ForestV2 {
     if (!s.land || s.h < 1.2 || !(bk > 0)) return { kind: 0 };
     const wx = d.x * (R + s.h), wy = d.y * (R + s.h), wz = d.z * (R + s.h);
     const wood = twForest(wx, wy, wz);
-    const dens = Math.max(bk * (0.03 + 0.97 * sstep(0.46, 0.64, wood)), (s.fert || 0) * bk * (0.30 + 0.64 * wood));
-    return { kind: 1, x: d.x, y: d.y, z: d.z, h: s.h, dens, wood, biome: s.biome, temp: s.temp };
+    const dens = Math.max(
+      bk * (0.06 + 0.94 * sstep(0.42, 0.62, wood)),
+      (s.fert || 0) * bk * (0.34 + 0.62 * wood)
+    );
+    return { kind: 1, x: d.x, y: d.y, z: d.z, h: s.h, dens, wood, biome: s.biome, temp: s.temp, moist: s.moist };
   }
+  // 生物群系选种: 1 云杉 / 2 阔叶 / 3 白桦 / 4 灌丛 / 0 无
   _pickKind(cell, r1, r2, r3, r4) {
-    if (cell.biome === 'rock' || cell.biome === 'snow' || cell.h > 2700) return 0;   // 无
-    if (r4 < 0.10) return 3;                                                          // 灌丛
-    if (cell.temp < 6.5 || cell.biome === 'taiga' || cell.biome === 'tundra') return r1 < 0.80 ? 1 : (r2 < 0.55 ? 2 : 3);
-    return r3 < (0.30 + 0.28 * cell.wood) ? 2 : (r1 < 0.88 ? 1 : 3);
+    const bi = cell.biome, temp = cell.temp, moist = cell.moist || 0;
+    if (bi === 'rock' || bi === 'snow' || bi === 'ice' || cell.h > 2600) return 0;
+    const cold = temp < 4.5 || bi === 'taiga' || bi === 'tundra';
+    const cool = temp < 9.5;
+    const hot = temp > 19 || bi === 'rainforest';
+    const dry = bi === 'desert' || bi === 'shrub' || bi === 'savanna' || moist < 0.26;
+    if (r4 < (dry ? 0.30 : cold ? 0.22 : 0.10)) return 4;           // 灌丛占比: 干旱/寒带更高
+    if (cold) return r1 < 0.70 ? 1 : (r1 < 0.90 ? 3 : 2);            // 寒带: 云杉为主 + 白桦 + 少量阔叶
+    if (cool) return r1 < 0.42 ? 1 : (r1 < 0.74 ? 3 : 2);            // 冷温带: 针阔混交 + 大片白桦
+    if (hot && !dry) return r1 < 0.80 ? 2 : (r1 < 0.88 ? 3 : 1);     // 雨林: 阔叶为主
+    if (dry) return r1 < 0.58 ? 2 : (r1 < 0.74 ? 3 : 1);             // 稀树/灌丛: 稀疏阔叶
+    return r1 < 0.56 ? 2 : (r1 < 0.86 ? 3 : 1);                      // 温带混交
   }
   update(camera, force = false) {
     const camPos = camera.position, cd = camPos.length(), alt = cd - this.R;
     if (alt > 5200) { if (this.group.visible) this.group.visible = false; this._build = null; return; }
     if (!this.group.visible) this.group.visible = true;
     const inv = 1 / cd, gx = camPos.x * inv, gy = camPos.y * inv, gz = camPos.z * inv;
-    const now = performance.now();
     if (force) { this._resetAll(); this._lastDir.set(gx, gy, gz); this._hasLast = true; }
     let drifted = false;
     if (this._build) {
@@ -257,7 +274,7 @@ export class ForestV2 {
   }
   _touch(k, idx) { this._dirty[k] = true; const r = this._rng[k]; if (idx < r.min) r.min = idx; if (idx > r.max) r.max = idx; }
   _flush() {
-    for (let k = 0; k < 3; k++) {
+    for (let k = 0; k < NK; k++) {
       if (!this._dirty[k]) continue;
       this._dirty[k] = false;
       const im = this.meshes[k], n = this.used[k], r = this._rng[k];
@@ -275,9 +292,9 @@ export class ForestV2 {
     this.counts = this.used.slice();
   }
   _resetAll() {
-    this._build = null; this.active.clear(); this.used = [0, 0, 0];
-    for (let k = 0; k < 3; k++) { this.owner[k].length = 0; this.meshes[k].count = 0; this._touch(k, 0); }
-    this.counts = [0, 0, 0];
+    this._build = null; this.active.clear(); this.used = [0, 0, 0, 0];
+    for (let k = 0; k < NK; k++) { this.owner[k].length = 0; this.meshes[k].count = 0; this._touch(k, 0); }
+    this.counts = [0, 0, 0, 0];
   }
   _removeSlot(k, slot) {
     const last = this.used[k] - 1, idx = slot.idx, im = this.meshes[k];
@@ -296,7 +313,8 @@ export class ForestV2 {
     const i0 = Math.floor((fuv.u + 1) * 0.5 * N), j0 = Math.floor((fuv.v + 1) * 0.5 * N);
     const dir = { x: 0, y: 0, z: 0 };
     let iters = 0;
-    const E = this._E, Nv = this._N, U = this._U, nN = this._nN, mB = this._mB, qB = this._qB, qY = this._qY, qT = this._qT, m4 = this._m4, vP = this._vP, vS = this._vS, yAxis = this._yAxis;
+    const E = this._E, Nv = this._N, U = this._U, nN = this._nN, mB = this._mB, qB = this._qB, qY = this._qY, qT = this._qT, qTilt = this._qTilt, eul = this._eul;
+    const m4 = this._m4, vP = this._vP, vS = this._vS, yAxis = this._yAxis;
     const setCell = (dx, dy, dz) => {
       U.set(dx, dy, dz);
       Nv.set(-dx * dy, 1 - dy * dy, -dz * dy);
@@ -304,28 +322,40 @@ export class ForestV2 {
       E.crossVectors(Nv, U).normalize(); nN.copy(Nv).negate();
       mB.makeBasis(E, U, nN); qB.setFromRotationMatrix(mB);
     };
-    const place = (rec, du, dv, h, kind, sc, rot, tint, hj1, hj2, bandSc) => {
+    const place = (rec, du, dv, cell, kind, sc, rot, tint, hj1, hj2, bandSc) => {
       const k = kind - 1;
-      if (k < 0 || k >= 3 || this.used[k] >= CAPS[k]) return;
-      const s = (kind === 3 ? 1.0 + sc * 0.9 : 1.05 + sc * 1.72) * bandSc;
-      vP.copy(U).multiplyScalar(R + h - 0.35 * s);
+      if (k < 0 || k >= NK || this.used[k] >= CAPS[k]) return;
+      let s;
+      if (kind === 4) s = (1.0 + sc * 0.9) * bandSc;
+      else if (kind === 3) s = (1.15 + sc * 1.45) * bandSc;
+      else s = (1.05 + sc * 1.72) * bandSc;
+      vP.copy(U).multiplyScalar(R + cell.h - 0.35 * s);
       if (du !== 0 || dv !== 0) { vP.addScaledVector(E, du); vP.addScaledVector(Nv, dv); }
       qY.setFromAxisAngle(yAxis, rot); qT.multiplyQuaternions(qB, qY);
-      // 轻微随机倾斜 (针叶小、阔叶稍大) → 成片树不再笔直克隆
-      const tilt = kind === 1 ? 0.055 : (kind === 2 ? 0.085 : 0.03);
-      qT.multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler((hj1 - 0.5) * tilt, 0, (hj2 - 0.5) * tilt)));
+      const tilt = kind === 1 ? 0.055 : (kind === 2 ? 0.085 : (kind === 3 ? 0.05 : 0.03));
+      eul.set((hj1 - 0.5) * tilt, 0, (hj2 - 0.5) * tilt); qTilt.setFromEuler(eul); qT.multiply(qTilt);
       const wS = 0.86 + 0.28 * hj2;
-      vS.set(s * wS, s * (0.88 + 0.30 * hj1), s * (2.0 - wS));
+      if (kind === 3) vS.set(s * wS * 0.82, s * (1.0 + 0.36 * hj1), s * (2.0 - wS) * 0.82);   // 白桦: 修长
+      else vS.set(s * wS, s * (0.88 + 0.30 * hj1), s * (2.0 - wS));
       m4.compose(vP, qT, vS);
+      // ---- 实例色: 树种基色 × 冷暖变化 × 成片秋色 ----
+      const t = 0.72 + 0.32 * tint;
+      let cr = t * (0.92 + 0.18 * hj2 + 0.04 * hj1), cg = t * (0.98 + 0.03 * hj2), cb = t * (1.06 - 0.14 * hj2 + 0.04 * (1 - hj1));
+      if (kind === 2 || kind === 3) {
+        // 成片秋色: 冷温带 (temp 5~15) 概率高, 位置相位决定哪片林子变色; 阔叶→橙红, 白桦→金黄
+        const ph = Math.sin(U.x * 0.0019 + U.z * 0.0013 + 0.7) * 0.5 + 0.5;
+        const tempK = clamp((16.0 - (cell.temp || 12)) / 9.0, 0, 1);
+        const aut = (ph * 0.78 + hj1 * 0.22 - 0.70 + tempK * 0.14) * 5.5;   // 只有成片林带才染秋 (约 15~20% 面积)
+        if (aut > 0) {
+          const a = Math.min(1, aut);
+          if (kind === 2) { cr *= 1 + 0.95 * a; cg *= 1 - 0.06 * a; cb *= 1 - 0.45 * a; }   // 枫: 橙红
+          else { cr *= 1 + 0.62 * a; cg *= 1 + 0.10 * a; cb *= 1 - 0.40 * a; }                // 白桦: 金黄
+        }
+      }
+      if (kind === 1) { cr *= 0.92; cb *= 1.04; }   // 云杉偏冷绿
+      if (kind === 3) { cr *= 1.04; cb *= 0.94; }   // 白桦偏浅黄绿
       const idx = this.used[k]++, im = this.meshes[k];
       im.instanceMatrix.array.set(m4.elements, idx * 16);
-      const t = 0.70 + 0.34 * tint;
-      let cr = t * (0.92 + 0.20 * hj2 + 0.04 * hj1), cg = t * (0.98 + 0.03 * hj2), cb = t * (1.04 - 0.14 * hj2 + 0.04 * (1 - hj1));
-      if (k === 1) {
-        const ph = Math.sin(U.x * 0.0019 + U.z * 0.0013 + 0.7) * 0.5 + 0.5;
-        const aut = (ph * 0.62 + hj1 * 0.38 - 0.60) * 4.0;
-        if (aut > 0) { const a = Math.min(1, aut); cr *= 1 + 0.42 * a; cg *= 1 - 0.04 * a; cb *= 1 - 0.34 * a; }
-      }
       const cA = im.instanceColor.array, c3 = idx * 3;
       cA[c3] = cr; cA[c3 + 1] = cg; cA[c3 + 2] = cb;
       const slot = { k, idx }; this.owner[k][idx] = slot; rec.slots.push(slot); this._touch(k, idx);
@@ -374,13 +404,13 @@ export class ForestV2 {
                 const h1 = hash3(si, sj, fuv.face * 31 + 89), h2 = hash3(si, sj, fuv.face * 31 + 97), h3 = hash3(si, sj, fuv.face * 31 + 101), h4 = hash3(si, sj, fuv.face * 31 + 103);
                 const du = (((qx + 0.5) / sub - 0.5) + (h1 - 0.5) * 0.55 / sub) * CELL_M;
                 const dv = (((qy + 0.5) / sub - 0.5) + (h2 - 0.5) * 0.55 / sub) * CELL_M;
-                place(rec, du, dv, cell.h, this._pickKind(cell, h1, h2, h3, h4), h3, h4 * 6.2832, h2, h1, h3, 1.0);
+                place(rec, du, dv, cell, this._pickKind(cell, h1, h2, h3, h4), h3, h4 * 6.2832, h2, h1, h3, 1.0);
               }
             } else {
               if (hash3(i, j, fuv.face * 31 + 11) >= cell.dens) continue;
               const r1 = hash3(i, j, fuv.face * 31 + 23), r2 = hash3(i, j, fuv.face * 31 + 29), r3 = hash3(i, j, fuv.face * 31 + 37), r4 = hash3(i, j, fuv.face * 31 + 41);
               setCell(cell.x, cell.y, cell.z);
-              place(rec, 0, 0, cell.h, this._pickKind(cell, r1, r2, r3, r4), r2, r1 * 6.2832, r3, cell.x, cell.z, band.sc);
+              place(rec, 0, 0, cell, this._pickKind(cell, r1, r2, r3, r4), r2, r1 * 6.2832, r3, cell.x, cell.z, band.sc);
             }
             if ((++iters & 127) === 0) yield;
           }

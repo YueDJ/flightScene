@@ -63,7 +63,12 @@ void main() {
   }
   // ③ 权重: 岩石(陡坡) / 雪(高海拔缓坡) / 干土(非植被区)
   float rockK = smoothstep(0.15, 0.40, slope + (mc2.b - 0.5) * 0.11);
-  float snowK = smoothstep(1550.0, 2350.0, alt + (mc1.a - 0.5) * 420.0 + (mc2.a - 0.5) * 180.0) * (1.0 - smoothstep(0.34, 0.60, slope));
+  // 雪线随纬度: 与 worldgen 温度模型同式 (temp0=28-56*(alat/90)^2.3, 直减率 0.0058/m)
+  //  赤道≈4830m · 45°≈2870m · 60°≈1020m · ≥64° 海平面 → 中纬度山地不再整片变白
+  float alat = abs(asin(clamp(up.y, -1.0, 1.0))) * 57.29578;
+  float temp0 = 28.0 - 56.0 * pow(alat / 90.0, 2.3);
+  float snowLine = temp0 / 0.0058;
+  float snowK = smoothstep(snowLine - 420.0, snowLine + 240.0, alt + (mc1.a - 0.5) * 380.0 + (mc2.a - 0.5) * 160.0) * (1.0 - smoothstep(0.34, 0.60, slope));
   rockK *= 1.0 - snowK * 0.85;
   float soilK = (1.0 - veg) * (1.0 - rockK) * (1.0 - snowK) * smoothstep(0.02, 0.16, alb.r - alb.b * 0.55 + 0.05);
   // ④ 干土/砂砾材质 (绝对色, 保留生境色相)
@@ -79,8 +84,8 @@ void main() {
   if (rockK > 0.01) {
     vec3 r1 = texture2D(uTR, duv * vec2(340.0, 170.0)).rgb;
     vec3 r2 = texture2D(uTR, duv * vec2(1100.0, 550.0) + 0.41).rgb;
-    vec3 rockC = r1 * (0.60 + 0.62 * r2.r);
-    rockC *= 0.86 + 0.24 * mc2.g;
+    vec3 rockC = r1 * (0.52 + 0.58 * r2.r);
+    rockC *= 0.80 + 0.24 * mc2.g;
     float hb = clamp(rockK * (0.62 + 0.86 * r1.r), 0.0, 1.0);
     alb = mix(alb, rockC, hb * 0.93);
   }
