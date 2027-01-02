@@ -13,14 +13,13 @@ const CELL_M = (Math.PI / 2 * 6371000) / N;
 const NK = 4;                               // 实树种类 (针叶/阔叶/白桦/灌丛)
 const K_BOULDER = 4, K_FLOWER = 5, K_IMP_C = 6, K_IMP_B = 7;
 const KALL = 8;
-const CAPS = [9000, 9500, 5500, 3000, 3200, 4200, 14000, 14000];
-// 实树带 0-700m / 700-2400m 用同一 4×4 子格 (16.7m) 与同一套哈希 → 700m 处仅归属换带、树本身不变；
-// 远景卡片带从 1500m 起 (与实树重叠过渡)，6.8km 起按 2 格抽样 (远处不可辨)
+const CAPS = [11000, 12000, 7000, 3500, 3200, 4200, 36000, 36000];
+// 严格不相交带 (相邻带共享半径, 同格永不被两条带同时写入 → 无来回改写/闪烁):
+//   0–1200m 实树 (16.7m 子格, 容量覆盖全部格子不饱和); 1200–6800m 林丛卡片 (每 66m 格 1 张, 覆盖整格冠层); 6.8km 外 2 格抽样
 const BANDS = [
-  { r: 700, st: 1, k: 1.0, sub: 4 },
-  { r: 2400, st: 1, k: 1.0, sub: 4 },
-  { r: 6800, st: 1, k: 1.0, sub: 1, imp: true, r0: 1500 },
-  { r: 14000, st: 2, k: 1.0, sub: 1, imp: true },
+  { r: 1200, st: 1, k: 1.0, sub: 4 },
+  { r: 6800, st: 1, k: 1.0, sub: 1, imp: true },
+  { r: 11000, st: 2, k: 1.0, sub: 1, imp: true },
 ];
 const TREE_SC = 1.8;        // 实树整体尺度倍率 (史前巨木)
 // 卡片用树种基色 (与实树顶点色同源, 再线性化 pow 1.87) — 使卡片与实树同亮度/同色相
@@ -33,8 +32,8 @@ const CARD_BASE = {
 const H_UNIT = { 1: 7.15, 2: 6.35, 3: 7.45, 4: 1.5 };   // 各树种几何高度 (单位)
 // 林带只在森林/雨林/针叶林郁闭; 草原/稀树/灌丛/苔原 = 疏林团块 (保留开阔草甸对比)
 const BIOME_K = {
-  rainforest: 1.0, forest: 1.0, taiga: 1.0, grass: 0.18, meadow: 0.18,
-  shrub: 0.22, savanna: 0.14, tundra: 0.16, desert: 0.05, beach: 0.07, rock: 0.13, snow: 0, ice: 0, freshwater: 0,
+  rainforest: 1.0, forest: 1.0, taiga: 1.0, grass: 0.34, meadow: 0.30,
+  shrub: 0.34, savanna: 0.28, tundra: 0.24, desert: 0.05, beach: 0.07, rock: 0.13, snow: 0, ice: 0, freshwater: 0,
 };
 function twForest(x, y, z) {
   let v = 0.5;
@@ -275,33 +274,37 @@ function makeTreeAtlas() {
   const W = 256, H = 128, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.clearRect(0, 0, W, H);
-  // 左: 云杉 (层叠三角, 中央受光)
+  // 左: 云杉小林丛 (5 株错落); 近白明暗着色图 (× 线性树种色 → 与实树同色)
   {
-    const cx = 64, base = 124;
-    g.fillStyle = '#7a6c58'; g.fillRect(cx - 3, base - 16, 6, 16);
-    const tiers = [[1.0, 0.86, 92], [0.82, 0.80, 70], [0.60, 0.74, 50], [0.36, 0.68, 34]];
-    for (let i = 0; i < tiers.length; i++) {
-      const [wf, hf, yBase] = tiers[i];
-      const w = 25 * wf, hh = 46 * hf;
-      const gr = g.createLinearGradient(cx - w, 0, cx + w, 0);
-      gr.addColorStop(0, '#909c84'); gr.addColorStop(0.45, '#eef3e4'); gr.addColorStop(1, '#7c8a72');
-      g.fillStyle = gr;
-      g.beginPath();
-      g.moveTo(cx, yBase - hh);
-      g.lineTo(cx - w, yBase);
-      for (let k = 0; k <= 5; k++) g.lineTo(cx - w + (2 * w * k) / 5, yBase + (k % 2 ? 4 : -2));
-      g.closePath(); g.fill();
+    const base = 124;
+    const trees = [[26, 96, 17], [52, 112, 21], [78, 88, 16], [101, 106, 20], [70, 70, 14]];
+    for (const [cx, hh, w0] of trees) {
+      g.fillStyle = '#7a6c58'; g.fillRect(cx - 2, base - 12, 4, 12);
+      const tiers = 4;
+      for (let i = 0; i < tiers; i++) {
+        const f = i / tiers;
+        const w = w0 * (1 - f * 0.62);
+        const yB = base - 8 - f * hh * 0.72;
+        const yT = yB - hh * 0.34;
+        const gr = g.createLinearGradient(cx - w, 0, cx + w, 0);
+        gr.addColorStop(0, '#8e9a84'); gr.addColorStop(0.45, '#eef3e4'); gr.addColorStop(1, '#77856d');
+        g.fillStyle = gr;
+        g.beginPath(); g.moveTo(cx, yT); g.lineTo(cx - w, yB); g.lineTo(cx, yB - 2); g.lineTo(cx + w, yB); g.closePath(); g.fill();
+      }
     }
   }
-  // 右: 阔叶 (多团簇)
+  // 右: 阔叶小林丛 (多团错落)
   {
-    const cx = 192, base = 124;
-    g.fillStyle = '#7d6a52'; g.fillRect(cx - 4, base - 28, 8, 28);
-    const blobs = [[-14, base - 46, 26], [15, base - 48, 24], [0, base - 70, 27], [-6, base - 32, 20], [16, base - 32, 18]];
-    for (const [dx, dy, r] of blobs) {
-      const gr = g.createRadialGradient(cx + dx - r * 0.35, dy - r * 0.35, r * 0.15, cx + dx, dy, r);
-      gr.addColorStop(0, '#f7f9ee'); gr.addColorStop(0.55, '#cfd9bc'); gr.addColorStop(1, '#788862');
-      g.fillStyle = gr; g.beginPath(); g.arc(cx + dx, dy, r, 0, Math.PI * 2); g.fill();
+    const base = 124;
+    const trees = [[146, 60, 22], [172, 76, 26], [200, 56, 22], [224, 70, 24], [186, 40, 20], [238, 84, 18]];
+    for (const [cx, hh, r] of trees) {
+      g.fillStyle = '#7d6a52'; g.fillRect(cx - 2.5, base - 22, 5, 22);
+      const blobs = [[0, base - 26 - hh * 0.45, r], [-r * 0.5, base - 24 - hh * 0.3, r * 0.8], [r * 0.5, base - 24 - hh * 0.32, r * 0.78]];
+      for (const [dx, dy, rr] of blobs) {
+        const gr = g.createRadialGradient(cx + dx - rr * 0.35, dy - rr * 0.35, rr * 0.15, cx + dx, dy, rr);
+        gr.addColorStop(0, '#f7f9ee'); gr.addColorStop(0.55, '#cfd9bc'); gr.addColorStop(1, '#7a8a64');
+        g.fillStyle = gr; g.beginPath(); g.arc(cx + dx, dy, rr, 0, Math.PI * 2); g.fill();
+      }
     }
   }
   const t = new THREE.CanvasTexture(cv);
@@ -425,7 +428,7 @@ export class ForestV2 {
     let drifted = false;
     if (this._build) {
       const dx = (gx - this._build.gx) * this.R, dy = (gy - this._build.gy) * this.R, dz = (gz - this._build.gz) * this.R;
-      drifted = (dx * dx + dy * dy + dz * dz) > 64 * 64;
+      drifted = (dx * dx + dy * dy + dz * dz) > 150 * 150;   // 扫描锚点漂移容忍 (避免长扫描被反复打断)
       if (drifted) this._build = null;
     }
     if (!this._build) {
@@ -438,8 +441,9 @@ export class ForestV2 {
       const b = { gx, gy, gz }; b.gen = this._scanGen(gx, gy, gz); this._build = b; this.pending = true;
     }
     const b = this._build, t0 = performance.now();
+    const budget = this.cache.size < 15000 ? 6 : 3;   // 首次预热带放宽, 之后 3ms/帧
     let r = b.gen.next();
-    while (!r.done && performance.now() - t0 < 3) r = b.gen.next();
+    while (!r.done && performance.now() - t0 < budget) r = b.gen.next();
     if (r.done) { this._build = null; this._lastDir.set(b.gx, b.gy, b.gz); this._hasLast = true; this.pending = false; if (this.cache.size > 200000) this.cache.clear(); }
     this._flush();
   }
@@ -555,10 +559,12 @@ export class ForestV2 {
       const k = kind === 1 ? K_IMP_C : K_IMP_B;
       if (this.used[k] >= CAPS[k]) return;
       const s = (1.05 + r3 * 1.72) * TREE_SC;
-      const h = H_UNIT[kind] * s * 1.06;
-      const w = (kind === 1 ? 0.62 : kind === 3 ? 0.80 : 1.06) * h;
-      vP.copy(U).multiplyScalar(R + cell.h - 0.3);
-      vP.addScaledVector(E, (r4 - 0.5) * CELL_M * 0.36).addScaledVector(Nv, (r1 - 0.5) * CELL_M * 0.36);
+      const h = H_UNIT[kind] * s * 1.05;
+      // 林丛卡片: 宽度覆盖整格冠层 (随林密增大), 与实树冠层覆盖率衔接 → 1.6km 带界无稀疏弧
+      const densK = Math.sqrt(clamp(cell.dens, 0, 1));
+      const w = h * (1.35 + 1.35 * densK) * (kind === 3 ? 0.88 : kind === 4 ? 1.25 : 1.0);
+      vP.copy(U).multiplyScalar(R + cell.h - 0.4);
+      vP.addScaledVector(E, (r4 - 0.5) * CELL_M * 0.30).addScaledVector(Nv, (r1 - 0.5) * CELL_M * 0.30);
       qY.setFromAxisAngle(yAxis, r2 * 6.2832); qT.multiplyQuaternions(qB, qY);
       vS.set(w, h, w);
       m4.compose(vP, qT, vS);
@@ -610,7 +616,7 @@ export class ForestV2 {
     for (let bi = 0; bi < bands.length; bi++) {
       const band = bands[bi], st = band.st, sub = band.sub || 1;
       const angC = Math.cos((band.r + CELL_M) / R);
-      const angPrev = band.r0 ? Math.cos((band.r0 + CELL_M) / R) : (bi > 0 ? Math.cos((bands[bi - 1].r + CELL_M) / R) : 2.0);
+      const angPrev = bi > 0 ? Math.cos((bands[bi - 1].r + CELL_M) / R) : 2.0;
       const nR = Math.ceil(band.r / CELL_M / st) + 1;
       const iC = Math.floor(i0 / st) * st, jC = Math.floor(j0 / st) * st;
       for (let ring = 0; ring <= nR; ring++) {

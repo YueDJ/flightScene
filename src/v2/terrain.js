@@ -306,12 +306,18 @@ export class TerrainV2 {
             if (m.type === 'ready') { this._wReady++; return; }
             if (m.type === 'built' || m.type === 'fail') {
               const j = this._jobs.get(m.id); this._jobs.delete(m.id);
-              if (j && j.wid != null) this._wBusy[j.wid] = 0;
-              if (m.type === 'built' && j) this._doneQ.push({ node: j.node, res: m.res });
-              else if (j) j.node._job = -1;
+              // M16 修复 worker 泄漏: 任务被取消 (node=null) 时也必须释放 _wBusy 槽位!
+              if (j) {
+                if (j.wid != null) this._wBusy[j.wid] = 0;
+                if (j.node) {
+                  if (m.type === 'built') this._doneQ.push({ node: j.node, res: m.res });
+                  else j.node._job = -1;
+                }
+              }
             }
           };
-          w.onerror = (err) => console.warn('[v2 tileworker] error', err && err.message);
+          const wi = i;
+          w.onerror = (err) => { console.warn('[v2 tileworker] error', err && err.message); this._wBusy[wi] = 0; };   // M16: 异常时释放忙位, 防整池卡死
           w.postMessage({ type: 'init', cfg, seg: this.seg });
           this.workers.push(w); this._wBusy.push(0);
         }
@@ -373,7 +379,7 @@ export class TerrainV2 {
     if (node.children) { for (const c of node.children) this._removeSubtree(c); node.children = null; }
     if (node._slotMain >= 0) this.batchMain.removeSlot(node);
     if (node._slotBack >= 0) this.batchBack.removeSlot(node);
-    if (node._job >= 0) { this._jobs.delete(node._job); node._job = -1; }
+    if (node._job >= 0) { const j = this._jobs.get(node._job); if (j) j.node = null; node._job = -1; }   // 保留记录等 worker 回包释放忙位
     node._built = false; node._res = null;
     this.nodes.delete(node.key);
   }
@@ -442,6 +448,8 @@ export class TerrainV2 {
     this.leaves = out;
     this.frame++;
 
+    // M16 看门狗: 无在途任务却有忙位 → 释放 (任何异常路径都不允许地形流送永久停摆)
+    if (this._jobs.size === 0) { for (let w = 0; w < this._wBusy.length; w++) if (this._wBusy[w]) this._wBusy[w] = 0; }
     // 回收 Worker 结果（不建 Mesh，只存数据）
     let nC = 0;
     while (this._doneQ.length && nC < 6) {
