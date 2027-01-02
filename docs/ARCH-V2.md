@@ -290,3 +290,13 @@
 - **航图（M）**：复用 `worldmap.js`（新增 `mapUrl` 选项），航图改为懒加载 + 小底图 `world/v2/chart_map.jpg`（178KB，替代 7MB `aurelia_map.png` 的首屏加载）；点击起降点/奇观直接飞往；Esc 关闭并恢复。
 - **世界物件接入**：复用 M41 模块加入 `props` 组（仅飞行模式可见）：`buildAirstrips` 跑道 + `createSettlements` 聚落 + `createLandmarks` 地标（宫阙/神木/祭台+灯塔）+ `createRiverOverlay` 河流带（`syncRiver` 适配器 try/catch 守卫）+ `createRoadOverlay` 乡道；飞行时 draw call 由 104 升至 ~147–202（仍在预算内），60fps。
 - 实测（SwiftShader 1280×720）：根入口轨道（41 标记可见 23，悬浮云+大气环）→ 点击北冥/昆仑宫标记飞抵（flag/磁盘 0 报错）→ M 航图（小底图）→ Esc；0 报错。
+
+### M5 — 场景物件清单化导入 + 树木建模升级（2027-01-02，BUILD v2-M5）
+- **场景物件导入改为清单驱动**：新增 `world/v2/scenes.json`（声明 5 个物件包：airstrips/settlements/landmarks/rivers/roads 的 module/export/args 符号名/order/sync 标记）+ `src/v2/scenes.js` 的 `SceneManager`：
+  - `loadManifest()` → 首次进入飞行 `start()` → **requestIdleCallback 空闲时段逐包 dynamic import + 构建**（不阻塞启动/首帧）；每包独立 try/catch 失败隔离；记录 status/objects/构建 ms；`syncFn` 统一驱动河流带随时间/太阳着色（失败一次自动降级静态）；`setVisible` 控制飞行可见；`stats()` 供 HUD/__v2 读（ready/total/objects/builtMs/各包状态）。
+  - `main.js` 删除 5 个顶部静态 import 与 boot 同步构建的 props 代码；新增物件 = 清单加一行 + 一个导出构建器的模块，不改主循环。实测 5 包全 ready：airstrips 26ms(60对象) · settlements 195ms(45) · landmarks 240ms(7) · rivers 25ms(17) · roads 2820ms(384)（roads 一次构建 2.8s 较重，后续可让打包器分帧 yield）。
+- **树木建模升级**（`src/v2/forest.js`）：`jitterGeo` 顶点扰动（去完美对称）+ 部件级顶点色垂直渐变 `grad=[底,顶]`（假 AO/受光分层）+ 偏置旋转 `quat`；
+  - 云杉：树干 + **四层错落锥冠**（偏心/旋转/扰动/渐变，32 三角）；
+  - 阔叶：树干 + **三团错落树冠**（主冠+左上副冠+右侧小冠，平滑径向法线+渐变，70 三角，CAP 2600→2200）；
+  - 灌丛：扰动压扁球（20 三角）；`place()`：尺寸范围 1.05–2.77×bandSc、xz 缩放 0.86–1.14、随机倾斜（针叶 ±0.055 / 阔叶 ±0.085 rad）。
+  - 实测：北冥 800m 飞行 60fps · draw ~120（飞行+场景包）· 树 2745/2200/1116 · 三角 ~436k（含场景包/飞机/地形）。

@@ -9,15 +9,11 @@ import { buildSpots } from '../world/spots.js';
 import { Discover } from '../world/discover.js';
 import { buildRoutes, ScenicTour } from '../world/tour.js';
 import { WorldMap } from '../world/worldmap.js';
-import { createLandmarks } from '../world/landmarks.js';
-import { buildAirstrips } from '../world/airstrip.js';
-import { createSettlements } from '../world/settlements.js';
-import { createRiverOverlay } from '../world/riveroverlay.js';
-import { createRoadOverlay } from '../world/roadoverlay.js';
+import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M4';
+const BUILD = 'v2-M5';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 
 function latLonDir(lat, lon, out) {
@@ -382,21 +378,17 @@ async function boot() {
   const hemiLight = new THREE.HemisphereLight(0xbcd6ee, 0x4c5a48, 1.1); hemiLight.visible = false;
   scene.add(sunLight, sunLight.target, hemiLight);
 
-  /* ================= 世界物件 (复用 M41 模块: 地标 / 跑道 / 聚落 / 河流 / 道路) ================= */
-  const props = new THREE.Group(); props.name = 'v2-props'; props.visible = false; scene.add(props);
-  let riverOverlay = null, landmarksGrp = null;
-  {
-    const airportsAll = cfg.airports || [];
-    try { const a = buildAirstrips(world, airportsAll); if (a) props.add(a); } catch (e) { console.warn('[v2][airstrip]', e && e.message); }
-    try { const st = createSettlements(world, airportsAll); if (st) props.add(st); } catch (e) { console.warn('[v2][settlement]', e && e.message); }
-    try { landmarksGrp = createLandmarks(world, airportsAll, cfg); if (landmarksGrp) props.add(landmarksGrp); } catch (e) { console.warn('[v2][landmark]', e && e.message); }
-    try { riverOverlay = createRiverOverlay(world); if (riverOverlay) props.add(riverOverlay); } catch (e) { console.warn('[v2][river]', e && e.message); }
-    try { const rd = createRoadOverlay(world); if (rd) props.add(rd); } catch (e) { console.warn('[v2][road]', e && e.message); }
-  }
-  // 河流叠加层的同步适配器 (旧接口需要 view 形状)
-  const riverAdapter = { timeU: skyUni.uTime, sunDirU: env.uSunDir, domeMat: { uniforms: { uSun: env.uSunCol } }, skyZenU: skyUni.uZen, skyHorU: skyUni.uHor };
-  let riverSyncOK = true;
-  function syncRiver() { if (!riverOverlay || !riverSyncOK || !riverOverlay.userData || !riverOverlay.userData.sync) return; try { riverOverlay.userData.sync(riverAdapter); } catch (e) { riverSyncOK = false; console.warn('[v2][riverSync]', e && e.message); } }
+  /* ================= 场景物件包 (清单驱动 world/v2/scenes.json: 动态 import + 空闲分帧构建) ================= */
+  const airportsList = cfg.airports || [];
+  const scenes = new SceneManager({
+    scene,
+    ctx: {
+      world, airports: airportsList, cfg,
+      riverView: { timeU: skyUni.uTime, sunDirU: env.uSunDir, domeMat: { uniforms: { uSun: env.uSunCol } }, skyZenU: skyUni.uZen, skyHorU: skyUni.uHor },
+    },
+    manifestUrl: './world/v2/scenes.json',
+  });
+  await scenes.loadManifest();
 
   /* ================= 状态 ================= */
   let mode = 'orbit';
@@ -816,7 +808,7 @@ async function boot() {
     const wasOrbit = mode === 'orbit';
     mode = 'fly'; S.mode = 'fly';
     planet.visible = false; sunPlane.visible = false; atmo.visible = false; if (starField) starField.visible = false;
-    props.visible = true;
+    scenes.setVisible(true); scenes.start();
     sky.visible = true; ocean.visible = true; aircraft.group.visible = true; sunLight.visible = true; hemiLight.visible = true;
     forest.group.visible = true; forestForce = true;
     if (latIn != null && lonIn != null) latLonDir(latIn, lonIn, S.n).normalize();
@@ -831,7 +823,7 @@ async function boot() {
   function exitToOrbit() {
     mode = 'orbit'; S.mode = 'orbit';
     planet.visible = true; sunPlane.visible = true; atmo.visible = true; if (starField) starField.visible = true;
-    props.visible = false; if (marksEl) marksEl.style.display = 'none';
+    scenes.setVisible(false); if (marksEl) marksEl.style.display = 'none';
     sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false;
     forest.group.visible = false;
     orb.n.copy(S.n).normalize(); orb.dist = R * 2.35; orb.autoResume = 0;
@@ -870,7 +862,7 @@ async function boot() {
       updateOrbitMarks();
       if (mode === 'orbit') renderer.render(scene, camera);
     } else if (uiPaused) {
-      syncRiver();
+      scenes.update();
       renderer.render(scene, camera);
     } else if (mode === 'fly' && uiPaused) {
       updateFlyCamera(0);
@@ -886,7 +878,7 @@ async function boot() {
       skyUni.uTime.value = now * 0.001;
       terrain.update(camera, renderer.domElement.height);
       forest.update(camera, forestForce); forestForce = false;
-      syncRiver();
+      scenes.update();
       hdgDeg = (((-S.heading * RAD) % 360) + 360) % 360;
       if (discover) discover.update(dt, S.n, hdgDeg, S.alt, 'fly');
       renderer.render(scene, camera);
@@ -941,9 +933,10 @@ async function boot() {
     get discover() { return discover; }, get tour() { return tour; }, get spots() { return spots; }, get routes() { return routes; },
     get audio() { return audio; },
     enterFly, exitToOrbit, startTour, stopTour, toggleTourMenu, toggleJournal, flyToSpot, openChart, closeChart, startFlyToAirport, startFlyToSpot: startFlyToSpotFx,
+    get scenes() { return scenes; },
     get mapOpen() { return mapOpen; },
     markFound: (id) => (discover ? discover.markFound(id) : false),
-    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false }),
+    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false, scenes: scenes.stats() }),
     step: (n = 1, dt = 1 / 30) => {
       for (let i = 0; i < n; i++) {
         if (mode !== 'fly') break;
