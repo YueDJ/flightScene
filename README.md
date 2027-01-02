@@ -47,6 +47,13 @@ tools/gen_worldmap.mjs  离线生成世界底图与近岸贴图（改 worldgen �
 docs/ARCH-V2.md      技术选型与架构设计 v2（当前性能债诊断、预算、迁移路线）
 ```
 
+## v2 默认入口（P2，构建 v2-M3）
+
+根路径 `index.html`（= `v2.html`）现为 **v2 架构**：烘焙行星数据（`world/v2` 0.40MB）+ 四叉树地形合并批次（地形 2 draw call）+ 增量实例森林 + 贴图驱动天空/海面/云 + 完整体验层（V/Enter 轨道↔飞行、G 观光巡航、J 山海图鉴、指南针、发现横幅、生成式配乐、后台节能）。
+- 本地：`python -m http.server 8765 --bind 127.0.0.1` → `http://127.0.0.1:8765/index.html`
+- 重新烘焙行星底图：`node tools/v2/bake_planet.mjs 2048 1024`
+- 旧版 M41 冻结在 `main` 分支 / tag `v1.0-m41`。
+
 ## 当前状态与版本
 
 - 当前版本 **M41**（构建标记见页面启动 toast / console `[TAILWIND] build M41`）。

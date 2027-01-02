@@ -3,9 +3,10 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>尾风 TAILWIND · 山海界 v2 (M1)</title>
+<title>尾风 TAILWIND · 山海界 v2</title>
 <link rel="icon" href="data:,">
 <style>
+  :root { --gold: #ecd3a3; --serif: "STZhongsong", "Songti SC", "Noto Serif SC", "SimSun", serif; --kai: "STKaiti", "Kaiti SC", "KaiTi", serif; }
   html, body { margin: 0; height: 100%; overflow: hidden; background: #04070c; color: #e8eef4; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
   #scene { display: block; width: 100vw; height: 100vh; }
   #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #04070c; z-index: 20; gap: 12px; transition: opacity .6s; }
@@ -13,12 +14,75 @@
   #boot .note { font-size: 13px; color: #8496a8; }
   #hud { position: fixed; left: 18px; top: 16px; z-index: 10; padding: 10px 16px 10px 13px; pointer-events: none;
     background: rgba(8, 13, 20, 0.55); border: 1px solid rgba(236, 211, 163, 0.16); border-left: 2px solid rgba(236, 211, 163, 0.6);
-    border-radius: 3px 12px 12px 3px; backdrop-filter: blur(8px); font-size: 12px; line-height: 1.7; color: #dbe4ee; }
+    border-radius: 3px 12px 12px 3px; backdrop-filter: blur(8px); font-size: 12px; line-height: 1.7; color: #dbe4ee; text-shadow: 0 1px 3px rgba(0,0,0,.6); }
   #hud b { color: #f4efe2; font-variant-numeric: tabular-nums; font-weight: 600; }
-  #hud .brand { font-size: 10.5px; letter-spacing: 3px; color: #ecd3a3; font-weight: 600; display: block; margin-bottom: 2px; }
+  #hud .brand { font-size: 10.5px; letter-spacing: 3px; color: var(--gold); font-weight: 600; display: block; margin-bottom: 2px; }
   #hud .sub { color: #93a5b8; font-size: 11px; }
+  #hFly { color: #ece5d6; font-size: 12px; }
   #hint { position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%); z-index: 10; font-size: 11.5px; color: #a9bccd; background: rgba(8, 13, 20, 0.45); border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 999px; padding: 6px 16px; white-space: nowrap; }
-  #hint b { color: #ecd3a3; }
+  #hint b { color: var(--gold); }
+  #compass { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 11; width: 600px; pointer-events: none; text-align: center; display: none; }
+  #compassCv { width: 600px; height: 58px; display: block; margin: 0 auto; filter: drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45)); }
+  #compassInfo { margin-top: 1px; display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #ece5d6; background: rgba(8, 13, 20, 0.46); border: 1px solid rgba(236, 211, 163, 0.16); border-radius: 999px; padding: 4px 15px; backdrop-filter: blur(9px); letter-spacing: 0.6px; white-space: nowrap; }
+  #compassInfo i { font-style: normal; color: #f0d197; font-size: 10px; }
+  #compassInfo i.done { color: #8fd7f2; }
+  #compassInfo b { font-weight: 600; letter-spacing: 1px; }
+  #compassInfo span { color: #9fb0c0; font-size: 11px; }
+  #compassInfo em { font-style: normal; color: #f0d197; font-size: 10px; }
+  #disc { position: fixed; left: 50%; top: 104px; transform: translate(-50%, -12px); z-index: 30; width: min(720px, 90vw); text-align: center; pointer-events: none; opacity: 0; transition: opacity 1.1s ease, transform 1.1s ease; }
+  #disc.show { opacity: 1; transform: translate(-50%, 0); }
+  .disc-in { padding: 20px 46px 26px; background: radial-gradient(58% 128% at 50% 46%, rgba(6, 10, 16, 0.68) 0%, rgba(6, 10, 16, 0.44) 46%, rgba(6, 10, 16, 0) 100%); }
+  .disc-k { font-size: 12px; letter-spacing: 12px; margin-left: 12px; color: var(--gold); text-shadow: 0 1px 8px rgba(0, 0, 0, 0.8); }
+  .disc-name { font-family: var(--serif); font-size: 44px; font-weight: 700; letter-spacing: 14px; margin-left: 14px; color: #fbf6ea; margin-top: 6px; text-shadow: 0 2px 22px rgba(0, 0, 0, 0.85); }
+  .disc-rule { width: 140px; height: 1px; background: linear-gradient(90deg, transparent, #e7c48f, transparent); margin: 10px auto 8px; }
+  .disc-kind { font-size: 12px; letter-spacing: 3.5px; color: #d5dde6; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.85); }
+  .disc-lore { margin-top: 8px; font-family: var(--kai); font-size: 16.5px; line-height: 1.85; color: #f1e8d6; letter-spacing: 1.2px; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.9); }
+  #journal, #tourui { position: fixed; inset: 0; z-index: 44; display: none; align-items: center; justify-content: center; background: rgba(3, 6, 11, 0.72); backdrop-filter: blur(8px); }
+  #journal.open, #tourui.open { display: flex; }
+  .jn-box, .tu-box { width: min(1060px, 94vw); max-height: min(780px, 88vh); display: flex; flex-direction: column; background: linear-gradient(180deg, rgba(12, 18, 26, 0.97), rgba(7, 11, 17, 0.98)); border: 1px solid rgba(236, 211, 163, 0.24); border-radius: 14px; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.62); overflow: hidden; }
+  .tu-box { width: min(760px, 94vw); }
+  .jn-head, .tu-head { display: flex; align-items: center; gap: 18px; padding: 16px 22px 14px; border-bottom: 1px solid rgba(236, 211, 163, 0.13); }
+  .jn-title, .tu-title { font-family: var(--serif); font-size: 20px; letter-spacing: 6px; color: #f0d6a6; font-weight: 700; white-space: nowrap; }
+  .jn-title span, .tu-title span { font-family: "Microsoft YaHei", sans-serif; font-size: 10px; letter-spacing: 3px; color: #7f93a6; font-weight: 400; margin-left: 10px; }
+  .jn-prog { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 12px; color: #cdd8e3; font-variant-numeric: tabular-nums; }
+  .jn-track { flex: 1; height: 3px; background: rgba(255, 255, 255, 0.08); border-radius: 2px; overflow: hidden; }
+  #jnBar { height: 100%; width: 0; background: linear-gradient(90deg, #b98a4e, #f2d6a4); transition: width 0.45s; }
+  .jn-close, .tu-close { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(236, 211, 163, 0.26); color: var(--gold); font-size: 12px; padding: 6px 14px; border-radius: 8px; cursor: pointer; font-family: inherit; letter-spacing: 1px; white-space: nowrap; }
+  .jn-list { flex: 1; overflow-y: auto; padding: 16px 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(292px, 1fr)); gap: 12px; align-content: start; }
+  .jn-card { border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; padding: 12px 15px 14px; background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), rgba(255, 255, 255, 0.012)); min-height: 158px; display: flex; flex-direction: column; }
+  .jn-card.got { border-color: rgba(236, 211, 163, 0.30); background: linear-gradient(180deg, rgba(236, 211, 163, 0.085), rgba(255, 255, 255, 0.015)); }
+  .jn-kind { font-size: 10.5px; letter-spacing: 2px; color: #9fb2c5; }
+  .jn-card.got .jn-kind { color: #e7c48f; }
+  .jn-name { font-family: var(--serif); font-size: 21px; letter-spacing: 4px; color: #f6f1e6; margin-top: 5px; font-weight: 700; }
+  .jn-card.miss .jn-name { color: #6f7f90; font-size: 16px; letter-spacing: 6px; }
+  .jn-lore { margin-top: 6px; font-size: 12.5px; line-height: 1.72; color: #c9d4df; font-family: var(--kai); flex: 1; }
+  .jn-card.miss .jn-lore { color: #7d8b9b; font-family: "Microsoft YaHei", sans-serif; font-size: 11.5px; }
+  .jn-go { align-self: flex-start; margin-top: 10px; background: linear-gradient(180deg, #f0d3a0, #d6ab6b); border: 0; color: #231808; font-size: 12px; font-weight: 700; padding: 6px 14px; border-radius: 7px; cursor: pointer; letter-spacing: 1px; font-family: inherit; }
+  .jn-foot, .tu-foot { padding: 10px 22px; font-size: 11.5px; color: #7f93a6; border-top: 1px solid rgba(236, 211, 163, 0.1); }
+  .tu-list { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; overflow-y: auto; }
+  .tu-row { display: flex; align-items: center; gap: 14px; padding: 13px 16px; border: 1px solid rgba(255, 255, 255, 0.07); border-radius: 10px; background: rgba(255, 255, 255, 0.02); cursor: pointer; }
+  .tu-row:hover { border-color: rgba(236, 211, 163, 0.42); background: rgba(236, 211, 163, 0.07); }
+  .tu-idx { font-family: var(--serif); font-size: 22px; color: var(--gold); width: 34px; text-align: center; opacity: 0.85; }
+  .tu-main { flex: 1; min-width: 0; }
+  .tu-name { font-size: 15.5px; font-weight: 600; color: #f4efe4; letter-spacing: 2px; }
+  .tu-name span { font-size: 11px; color: #9fb0c0; font-weight: 400; margin-left: 8px; letter-spacing: 1px; }
+  .tu-desc { font-size: 12px; color: #9fb0c0; margin-top: 3px; }
+  .tu-go { background: linear-gradient(180deg, #f0d3a0, #d6ab6b); border: 0; color: #231808; font-size: 12px; font-weight: 700; padding: 7px 16px; border-radius: 7px; cursor: pointer; letter-spacing: 1px; font-family: inherit; white-space: nowrap; }
+  #cine { position: fixed; inset: 0; z-index: 35; pointer-events: none; display: none; }
+  body.cinema #cine { display: block; }
+  .cine-bar { position: absolute; left: 0; right: 0; height: 7.6vh; background: #000; transform: scaleY(0); transition: transform 0.9s cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .cine-bar.top { top: 0; transform-origin: top; }
+  .cine-bar.bot { bottom: 0; transform-origin: bottom; }
+  body.cinema .cine-bar { transform: scaleY(1); }
+  body.cinema #hud, body.cinema #hint, body.cinema #compass { display: none !important; }
+  #cineTitle { position: absolute; left: 6vw; bottom: 15vh; opacity: 0; transform: translateY(16px); transition: opacity 1.1s ease, transform 1.1s ease; text-shadow: 0 2px 18px rgba(0, 0, 0, 0.85); }
+  #cineTitle.show { opacity: 1; transform: translateY(0); }
+  .ct-k { font-size: 12px; letter-spacing: 7px; color: var(--gold); }
+  .ct-t { font-family: var(--serif); font-size: 48px; font-weight: 700; letter-spacing: 12px; color: #fbf6ea; margin-top: 6px; }
+  .ct-s { font-size: 15px; letter-spacing: 5px; color: #d9d0c0; margin-top: 8px; font-family: var(--kai); }
+  #cineHint { position: absolute; right: 5vw; bottom: 11.5vh; font-size: 11px; letter-spacing: 2px; color: rgba(255, 255, 255, 0.48); }
+  #cineHint b { color: var(--gold); }
+  #toast { position: fixed; left: 50%; bottom: 64px; transform: translateX(-50%); z-index: 30; background: rgba(8, 14, 22, 0.78); border: 1px solid rgba(140, 180, 220, 0.22); color: #f0e2c4; font-size: 13px; padding: 7px 16px; border-radius: 8px; pointer-events: none; opacity: 0; transition: opacity 0.35s; white-space: nowrap; }
 </style>
 <script type="importmap">{ "imports": { "three": "./lib/three.module.js" } }</script>
 </head>
@@ -28,10 +92,30 @@
 <div id="hud">
   <span class="brand" id="hBuild">山海界 v2</span>
   <div>三角 <b id="hTri">—</b> · Draw <b id="hCall">—</b> · FPS <b id="hFps">—</b></div>
-  <div id="hFly" class="sub" style="color:#e9e2d3"></div>
+  <div id="hFly"></div>
   <div class="sub" id="hInfo">—</div>
 </div>
-<div id="hint">拖动旋转 · 滚轮缩放 · 按 <b>V / Enter</b> 进入飞行 · 新架构 v2-M1：烘焙行星 + 流送地形 + 贴图化天空海面</div>
+<div id="compass"><canvas id="compassCv"></canvas><div id="compassInfo"></div></div>
+<div id="disc"><div class="disc-in"><div class="disc-k">发 现</div><div class="disc-name"></div><div class="disc-rule"></div><div class="disc-kind"></div><div class="disc-lore"></div></div></div>
+<div id="journal"><div class="jn-box">
+  <div class="jn-head"><div class="jn-title">山海图鉴 <span>SHANHAI · CODEX</span></div>
+    <div class="jn-prog"><div class="jn-track"><div id="jnBar"></div></div><span id="jnCount">0 / 0</span></div>
+    <button class="jn-close" type="button">关闭 (J)</button></div>
+  <div class="jn-list" id="jnList"></div>
+  <div class="jn-foot">飞抵胜景附近即可发现并记入图鉴 · 已发现的胜景可点击 <b>前往此处</b> 直达最佳观景机位</div>
+</div></div>
+<div id="tourui"><div class="tu-box">
+  <div class="tu-head"><div class="tu-title">观光巡航 <span>SCENIC VOYAGE</span></div><button class="tu-close" type="button">关闭 (G)</button></div>
+  <div class="tu-list" id="tuList"></div>
+  <div class="tu-foot">自动沿主题航线巡航 · 电影机位与题记 · 巡航中随时按 <b>Esc</b> 接管飞机</div>
+</div></div>
+<div id="cine">
+  <div class="cine-bar top"></div><div class="cine-bar bot"></div>
+  <div id="cineTitle"><div class="ct-k"></div><div class="ct-t"></div><div class="ct-s"></div></div>
+  <div id="cineHint">自动巡航中 · <b>Esc</b> 接管</div>
+</div>
+<div id="toast"></div>
+<div id="hint">拖动旋转 · 滚轮缩放 · 按 <b>V / Enter</b> 进入飞行 · <b>G</b> 观光巡航 · <b>J</b> 图鉴</div>
 <script type="module" src="./src/v2/main.js"></script>
 </body>
 </html>

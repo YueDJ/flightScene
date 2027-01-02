@@ -1,14 +1,17 @@
-// 山海界 v2 · M1 运行时：M0 轨道行星 + 飞行模式（v2 地形流送 / 贴图化天空海洋 / 简化飞行 / Aircraft）
-// 预算目标：可见三角 ≤ 200k、draw call ≤ 240、数据 < 2MB、无逐像素程序噪声、无运行时阴影贴图。
+// 山海界 v2 · M3 运行时（P2 完成版）：轨道行星 + 飞行 + v2 流送地形/森林 + 云/海 + 巡航/图鉴/指南针/音频
 import * as THREE from 'three';
 import { createWorld } from '../world/worldgen.js';
 import { Aircraft } from '../aircraft.js';
 import { TerrainV2 } from './terrain.js';
 import { ForestV2 } from './forest.js';
+import { AudioEngine } from '../world/audio.js';
+import { buildSpots } from '../world/spots.js';
+import { Discover } from '../world/discover.js';
+import { buildRoutes, ScenicTour } from '../world/tour.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M1';
+const BUILD = 'v2-M3';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 
 function latLonDir(lat, lon, out) {
@@ -21,6 +24,33 @@ function localBasis(n, E, U, N, negN) {
   if (N.lengthSq() < 1e-10) N.set(0, 0, 1); else N.normalize();
   E.crossVectors(N, U).normalize();
   if (negN) negN.copy(N).negate();
+}
+function makeTileNoise(S, seed, oct) {
+  const d = new Uint8Array(S * S * 4);
+  const h = (x, y) => { let n = Math.imul(x + seed * 131, 374761393) + Math.imul(y + seed * 17, 668265263); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+  const vn = (u, v, f, sd) => {
+    const x = u * f, y = v * f, xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+    const sx = xf * xf * (3 - 2 * xf), sy = yf * yf * (3 - 2 * yf);
+    const w = (n) => ((n % f) + f) % f;
+    const a = h(w(xi) + sd, w(yi)), b = h(w(xi + 1) + sd, w(yi)), c = h(w(xi) + sd, w(yi + 1)), e = h(w(xi + 1) + sd, w(yi + 1));
+    return a + (b - a) * sx + (c - a) * sy + (a - b - c + e) * sx * sy;
+  };
+  for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
+    const u = x / S, v = y / S, i = (y * S + x) * 4;
+    let r = 0, a = 0.5, nrm = 0, f = 3;
+    for (let o = 0; o < oct; o++) { r += a * vn(u, v, f, 11 + o * 7); nrm += a; a *= 0.5; f *= 2; }
+    let g = 0; a = 0.5; nrm = 0; f = 8;
+    for (let o = 0; o < Math.max(1, oct - 1); o++) { g += a * vn(u, v, f, 51 + o * 5); nrm += a; a *= 0.5; f *= 2; }
+    d[i] = Math.round(clamp(r / nrm, 0, 1) * 255);
+    d[i + 1] = Math.round(clamp(g / nrm, 0, 1) * 255);
+    d[i + 2] = Math.round(h(x * 9 + 3, y * 7 + 5) * 255);
+    d[i + 3] = 255;
+  }
+  const t = new THREE.DataTexture(d, S, S, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true; t.needsUpdate = true;
+  return t;
 }
 
 const LOGV = '#include <common>\n#include <logdepthbuf_pars_vertex>\n';
@@ -80,6 +110,7 @@ void main() {
 const SKY_FRAG = `#include <common>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uZen, uHor, uSunDir, uSunCol, uUp;
+uniform sampler2D uCloud; uniform float uTime;
 varying vec3 vDir;
 void main() {
   #include <logdepthbuf_fragment>
@@ -88,6 +119,19 @@ void main() {
   vec3 col = mix(uHor, uZen, pow(clamp(e, 0.0, 1.0), 0.55));
   col = mix(col, uHor * 0.97, smoothstep(0.03, -0.12, e));
   float sd = max(dot(d, uSunDir), 0.0);
+  // 云层: 视线投到高空云板 (平面近似) 上采 2 次 256² 贴图; 朝日偏移采一次做明暗 (无逐像素 fbm)
+  if (e > 0.012) {
+    vec2 base = d.xz / (e + 0.14) * 0.20 + vec2(uTime * 0.0022, uTime * 0.0009);
+    float c1 = texture2D(uCloud, base).r;
+    float c2 = texture2D(uCloud, base * 2.37 + 0.31).g;
+    float dens = smoothstep(0.50, 0.76, c1 * 0.66 + c2 * 0.34);
+    float c3 = texture2D(uCloud, base + vec2(0.014, 0.007)).r;
+    float lit = clamp(0.56 + (c1 - c3) * 3.0 + (c2 - 0.5) * 0.3, 0.0, 1.0);
+    vec3 shade = mix(mix(uHor * 0.62, uZen * 0.62, 0.35), vec3(0.88, 0.91, 0.95), lit);
+    shade += uSunCol * pow(sd, 6.0) * 0.22 * lit;
+    float a = dens * smoothstep(0.012, 0.16, e) * 0.86;
+    col = mix(col, shade, a);
+  }
   col += uSunCol * (pow(sd, 1400.0) * 2.6 + pow(sd, 160.0) * 0.24 + pow(sd, 12.0) * 0.10);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -101,7 +145,8 @@ void main() {
 const OCEAN_FRAG = `#include <common>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uZen, uHor, uFogCol, uDeep, uShallow;
-uniform float uFogNear, uFogFar;
+uniform float uFogNear, uFogFar, uTime;
+uniform sampler2D uDetail;
 varying vec3 vW;
 void main() {
   #include <logdepthbuf_fragment>
@@ -109,13 +154,19 @@ void main() {
   vec3 V = normalize(cameraPosition - vW);
   float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
   vec3 R = reflect(-V, N);
+  // 海面细波: 共享 detail 贴图滚动调高光破碎 (2 次采样)
+  vec2 quv = vec2(atan(vW.x, vW.z) * 0.15915494, asin(clamp(vW.y, -1.0, 1.0)) * 0.31830989);
+  float w1 = texture2D(uDetail, quv * 900.0 + vec2(uTime * 0.004, uTime * 0.002)).g - 0.5;
+  float w2 = texture2D(uDetail, quv * 2300.0 - vec2(uTime * 0.006, 0.0)).g - 0.5;
+  vec3 Nw = normalize(N + vec3(w1, 0.0, w2) * 0.035);
+  vec3 Rw = reflect(-V, Nw);
+  float sd0 = max(dot(Rw, uSunDir), 0.0);
+  float spec = pow(sd0, 220.0) * 2.0 + pow(sd0, 34.0) * 0.16 * (0.5 + w1 + 0.5);
   float ry = clamp(dot(R, N), 0.0, 1.0);
   vec3 skyRef = mix(uHor, uZen, pow(ry, 0.6));
-  float spec = pow(max(dot(R, uSunDir), 0.0), 220.0) * 2.2;
-  float glint = pow(max(dot(R, uSunDir), 0.0), 24.0) * 0.12;
   vec3 col = mix(uDeep, uShallow, 0.15) * 0.55;
   col = mix(col, skyRef, clamp(0.10 + 0.86 * fres, 0.0, 0.95));
-  col += uSunCol * (spec + glint);
+  col += uSunCol * spec;
   float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
   col = mix(col, uFogCol, ff);
   gl_FragColor = vec4(col, 1.0);
@@ -219,7 +270,7 @@ async function boot() {
   sunPlane.scale.setScalar(R * 0.85); sunPlane.frustumCulled = false;
   scene.add(sunPlane);
 
-  /* ================= 飞行模式对象 (M1) ================= */
+  /* ================= 飞行模式对象 ================= */
   const env = {
     uSunDir: { value: new THREE.Vector3(0.4, 0.35, 0.8) },
     uSunCol: { value: new THREE.Color(1.0, 0.94, 0.84) },
@@ -227,9 +278,12 @@ async function boot() {
     uFogCol: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uFogNear: { value: 3000 }, uFogFar: { value: 60000 }, uExposure: { value: 1.18 },
   };
+  const detailTex = makeTileNoise(128, 7, 3);
+  const cloudTex = makeTileNoise(256, 23, 4);
   const skyUni = {
     uZen: { value: new THREE.Color(0.15, 0.31, 0.62) }, uHor: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uUp: { value: new THREE.Vector3(0, 1, 0) },
+    uCloud: { value: cloudTex }, uTime: { value: 0 },
   };
   const sky = new THREE.Mesh(new THREE.SphereGeometry(400000, 24, 12), new THREE.ShaderMaterial({
     uniforms: skyUni, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false,
@@ -239,7 +293,7 @@ async function boot() {
 
   const oceanUni = {
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uZen: skyUni.uZen, uHor: skyUni.uHor, uFogCol: env.uFogCol,
-    uFogNear: env.uFogNear, uFogFar: env.uFogFar,
+    uFogNear: env.uFogNear, uFogFar: env.uFogFar, uTime: skyUni.uTime, uDetail: { value: detailTex },
     uDeep: { value: new THREE.Color(0.03, 0.10, 0.19) }, uShallow: { value: new THREE.Color(0.08, 0.26, 0.32) },
   };
   const ocean = new THREE.Mesh(new THREE.SphereGeometry(R, 96, 48), new THREE.ShaderMaterial({
@@ -264,16 +318,121 @@ async function boot() {
   const orb = { n: latLonDir(26, 9, new THREE.Vector3()).normalize(), dist: R * 2.35, drag: false, lx: 0, ly: 0, moved: 0, autoResume: 0 };
   const auto = qs.get('spin') !== '0';
   { const dbg = qs.get('dbg'); if (dbg === 'alb') orbUni.uDbg.value = 1; else if (dbg === 'ndl') orbUni.uDbg.value = 2; }
-  const S = { n: latLonDir(41.5, 42, new THREE.Vector3()).normalize(), alt: 1200, altT: 1200, heading: 0, bank: 0, gamma: 0, pitchF: 0.03, speed: 55, throttle: 0.43, vs: 0, elapsed: 0 };
-  const camSt = { init: false, pos: new THREE.Vector3(), look: new THREE.Vector3(), up: new THREE.Vector3(), fov: 62 };
+  const S = { n: latLonDir(41.5, 42, new THREE.Vector3()).normalize(), alt: 1200, altT: 1200, heading: 0, bank: 0, gamma: 0, pitchF: 0.03, speed: 55, throttle: 0.43, vs: 0, elapsed: 0, flaps: 0, alpha: 0.035, stall: 0, ias: 55, onGround: false, mode: 'fly' };
+  const camSt = { init: false, pos: new THREE.Vector3(), look: new THREE.Vector3(), up: new THREE.Vector3(), fov: 62, yaw: 0, pitch: 0, zoom: 1, mode: 0, lastDrag: 0 };
   const keys = new Set();
   const _E = new THREE.Vector3(), _U = new THREE.Vector3(), _N = new THREE.Vector3(), _nN = new THREE.Vector3(), _F = new THREE.Vector3(), _P = new THREE.Vector3();
   const _right = new THREE.Vector3(), _q = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _ql = new THREE.Quaternion(), _eul = new THREE.Euler(0, 0, 0, 'YXZ'), _m = new THREE.Matrix4();
-  const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
+  const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
+  let uiPaused = false, cinema = false, tourMenuOpen = false, cineTimer = 0, audio = null, discover = null, tour = null, spots = null, routes = null;
 
+  function toast(msg, sec = 2.4) {
+    const el = $('toast'); if (!el) return;
+    el.textContent = msg; el.style.opacity = '1';
+    clearTimeout(toast._t); toast._t = setTimeout(() => { el.style.opacity = '0'; }, sec * 1000);
+  }
+  function ensureAudio() { try { if (!audio) audio = new AudioEngine(); if (!audio.started) audio.start(); } catch (_) { /* */ } }
   function groundAt(n) {
     const lat = Math.asin(clamp(n.y, -1, 1)) * RAD, lon = Math.atan2(n.x, n.z) * RAD;
     return Math.max(0, world.heightAt(lat, lon));
+  }
+
+  /* ================= 探索 / 巡航 系统接线 ================= */
+  spots = buildSpots(world, cfg);
+  const airports = cfg.airports || [];
+  discover = new Discover({
+    spots, Rkm: R / 1000,
+    onFly: (sp) => flyToSpot(sp),
+    onSound: (ev) => { try { ensureAudio(); if (audio && ev === 'discover' && audio.chime) audio.chime(); } catch (_) { /* */ } },
+    onOpenChange: (o) => { uiPaused = !!o; last = performance.now(); },
+  });
+  discover.setDir(orb.n);
+  routes = buildRoutes(world, airports, cfg);
+  tour = new ScenicTour({
+    routes, world, R,
+    onBeat: (b) => showCineBeat(b),
+    onEnd: () => endTourUI(),
+    onFinish: () => { endTourUI(); toast('巡航结束 · 已交还操纵', 3.4); try { if (audio && audio.cue) audio.cue(false); } catch (_) { /* */ } },
+  });
+  { const tc = document.querySelector('#tourui .tu-close'); if (tc) tc.onclick = () => toggleTourMenu(false); }
+
+  function showCineBeat(b) {
+    const el = $('cineTitle'); if (!el) return;
+    const k = el.querySelector('.ct-k'), t = el.querySelector('.ct-t'), s = el.querySelector('.ct-s');
+    if (k) k.textContent = b.kicker || '';
+    if (t) t.textContent = b.title || '';
+    if (s) s.textContent = b.sub || '';
+    el.classList.add('show');
+    clearTimeout(cineTimer); cineTimer = setTimeout(() => el.classList.remove('show'), 5600);
+    try { if (audio && audio.cue) audio.cue(true); } catch (_) { /* */ }
+  }
+  function endTourUI() {
+    cinema = false; document.body.classList.remove('cinema');
+    const ct = $('cineTitle'); if (ct) ct.classList.remove('show');
+    camSt.mode = 0; camSt.yaw = 0; camSt.pitch = 0; camSt.zoom = 1; camSt.lastDrag = 0;
+    updateHudMode();
+  }
+  function startTour(routeId) {
+    const r = tour.routes.find((x) => x.id === routeId) || tour.routes[0];
+    if (!r) return false;
+    if (tourMenuOpen) toggleTourMenu(false);
+    if (discover && discover.open) discover.closeJournal();
+    uiPaused = false;
+    const ap = airports.find((a) => a.id === r.apId) || airports[0];
+    const g0 = Math.max(0, world.heightAt(ap.lat, ap.lon));
+    enterFly(ap.lat, ap.lon, g0 + 320, ap.heading != null ? ap.heading : 35);
+    cinema = true; document.body.classList.add('cinema');
+    updateHudMode();
+    const ok = tour.start(r);
+    try { if (audio && audio.cue) audio.cue(true); } catch (_) { /* */ }
+    toast('观光巡航 · ' + r.name + ' — 按 Esc 可随时接管', 3.4);
+    last = performance.now();
+    return ok;
+  }
+  function stopTour(silent) {
+    if (!tour || !tour.active) return;
+    tour.stop();
+    if (!silent) toast('已接管飞行 · A/D 转向 · W/S 升降 · V 轨道', 3);
+  }
+  function toggleTourMenu(force) {
+    const el = $('tourui'); if (!el) return;
+    const open = force != null ? !!force : !el.classList.contains('open');
+    if (open) {
+      const list = $('tuList');
+      if (list) {
+        const cn = ['壹', '贰', '叁', '肆', '伍', '陆'];
+        list.innerHTML = tour.routes.map((r, i) =>
+          `<div class="tu-row" data-id="${r.id}"><div class="tu-idx">${cn[i] || (i + 1)}</div>` +
+          `<div class="tu-main"><div class="tu-name">${r.name}<span>${r.sub || ''}</span></div><div class="tu-desc">${r.desc || ''}</div></div>` +
+          `<button class="tu-go" type="button" data-id="${r.id}">开始巡航</button></div>`).join('');
+        list.querySelectorAll('.tu-row').forEach((row) => row.addEventListener('click', () => startTour(row.dataset.id)));
+      }
+      el.classList.add('open'); tourMenuOpen = true; uiPaused = true;
+    } else {
+      el.classList.remove('open'); tourMenuOpen = false; uiPaused = false; last = performance.now();
+    }
+  }
+  function flyToSpot(sp) {
+    if (!sp) return;
+    const v = sp.view || { brg: 225, distK: 9, agl: 480 };
+    const [cla, clo] = world.offset(sp.lat, sp.lon, v.brg, v.distK);
+    const g = Math.max(0, world.heightAt(cla, clo));
+    const hdg = (v.brg + 180) % 360;
+    if (tour.active) stopTour(true);
+    uiPaused = false; last = performance.now();
+    if (mode !== 'fly') enterFly(cla, clo, g + (v.agl || 480), hdg);
+    else {
+      latLonDir(cla, clo, S.n).normalize();
+      S.alt = g + (v.agl || 480); S.altT = S.alt; S.heading = -hdg * DEG; S.bank = 0; S.gamma = 0;
+      camSt.init = false; forestForce = true;
+    }
+    toast('已飞往 · ' + sp.name, 2.6);
+  }
+  function toggleJournal() {
+    if (!discover) return;
+    if (tourMenuOpen) toggleTourMenu(false);
+    discover.setDir(mode === 'orbit' ? orb.n : S.n);
+    discover.toggleJournal();
   }
 
   /* ================= 轨道相机 ================= */
@@ -286,12 +445,15 @@ async function boot() {
     sunPlane.position.copy(sunOrb).multiplyScalar(orb.dist * 6);
     sunPlane.quaternion.copy(camera.quaternion);
   }
+
+  /* ================= 输入 ================= */
   window.addEventListener('pointerdown', (e) => {
+    ensureAudio();
     if (mode === 'orbit') { orb.drag = true; orb.lx = e.clientX; orb.ly = e.clientY; orb.moved = 0; }
   });
   window.addEventListener('pointerup', () => { if (orb.drag) { orb.drag = false; if (orb.moved > 2) orb.autoResume = performance.now() + 5000; } });
   window.addEventListener('pointermove', (e) => {
-    if (mode !== 'orbit' || !orb.drag) return;
+    if (mode !== 'orbit' || !orb.drag || uiPaused) return;
     const dx = e.clientX - orb.lx, dy = e.clientY - orb.ly; orb.lx = e.clientX; orb.ly = e.clientY;
     orb.moved += Math.abs(dx) + Math.abs(dy);
     const rot = (axis, ang) => { _q.setFromAxisAngle(axis, ang); orb.n.applyQuaternion(_q).normalize(); };
@@ -302,19 +464,43 @@ async function boot() {
   });
   canvas.addEventListener('wheel', (e) => {
     e.preventDefault();
-    if (mode === 'orbit') orb.dist = clamp(orb.dist * Math.exp(e.deltaY * 0.0011), R * 1.28, R * 5);
+    if (mode === 'orbit' && !uiPaused) orb.dist = clamp(orb.dist * Math.exp(e.deltaY * 0.0011), R * 1.28, R * 5);
   }, { passive: false });
   window.addEventListener('keydown', (e) => {
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.code === 'KeyV' || (e.code === 'Enter' && mode === 'orbit')) {
-      if (mode === 'orbit') enterFly(); else exitToOrbit();
-      e.preventDefault(); return;
+    ensureAudio();
+    if (e.code === 'KeyG') {
+      e.preventDefault();
+      if (tour.active) stopTour();
+      else { if (discover.open) discover.closeJournal(); toggleTourMenu(); }
+      return;
     }
+    if (e.code === 'KeyJ') { e.preventDefault(); if (tour.active) stopTour(true); toggleJournal(); return; }
+    if (e.code === 'Escape') {
+      if (tour.active) { stopTour(); return; }
+      if (tourMenuOpen) { toggleTourMenu(false); return; }
+      if (discover.open) { discover.closeJournal(); return; }
+      return;
+    }
+    if (e.code === 'KeyV' || (e.code === 'Enter' && mode === 'orbit')) {
+      e.preventDefault();
+      if (tour.active) stopTour(true);
+      if (uiPaused) return;
+      if (mode === 'orbit') enterFly(); else exitToOrbit();
+      return;
+    }
+    if (e.code === 'KeyN') { e.preventDefault(); ensureAudio(); if (audio) { const m = audio.toggleMute(); toast(m ? '已静音 · 按 N 恢复' : '声音开启'); } return; }
+    if (uiPaused) return;
     if (mode === 'fly') { keys.add(e.code); if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault(); }
   });
   window.addEventListener('keyup', (e) => keys.delete(e.code));
   window.addEventListener('blur', () => keys.clear());
+  // 后台/节能：页面隐藏时停渲染、挂起音频；回来恢复
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { try { if (audio && audio.ctx && audio.ctx.state === 'running') audio.ctx.suspend(); } catch (_) { /* */ } }
+    else { last = performance.now(); try { if (audio && audio.ctx && audio.ctx.state === 'suspended') audio.ctx.resume(); } catch (_) { /* */ } }
+  });
 
   /* ================= 飞行模型 (沿用 M20b 观光简化版) ================= */
   const CRUISE = { vMin: 32, vMax: 85, aglMin: 120, altRate: 260, bankMax: 0.61 };
@@ -371,6 +557,25 @@ async function boot() {
     _F.copy(_N).multiplyScalar(ch).addScaledVector(_E, -sh);
     _right.crossVectors(_F, _U).normalize();
     _P.copy(S.n).multiplyScalar(R + S.alt);
+    // 环绕段电影机位（与 M41 同公式：相机吊在飞机外侧，注视 0.88 飞机 + 0.12 奇观中心；直接落位无平滑）
+    if (tour.active && tour.camShot) {
+      const cs = tour.camShot;
+      _v3.copy(cs.center).multiplyScalar(R + (cs.altC || 0));
+      _v.copy(_P).sub(_v3);
+      _v.addScaledVector(_U, -_v.dot(_U));
+      if (_v.lengthSq() < 1e-8) _v.copy(_U); else _v.normalize();
+      _v2.copy(_P).addScaledVector(_v, cs.dist || 96).addScaledVector(_U, cs.h || 27);
+      const gT2 = groundAt(_v2.clone().normalize());
+      const tAlt2 = _v2.length() - R;
+      if (tAlt2 < gT2 + 8) _v2.addScaledVector(_U, gT2 + 8 - tAlt2);
+      _right.copy(_P).multiplyScalar(0.88).addScaledVector(_v3, 0.12);
+      camSt.pos.copy(_v2); camSt.look.copy(_right); camSt.up.copy(_U);
+      camSt.fov += ((cs.fov || 54) - camSt.fov) * (1 - Math.exp(-dt * 4));
+      camSt.init = true;
+      camera.position.copy(camSt.pos); camera.up.copy(camSt.up); camera.lookAt(camSt.look);
+      camera.fov = camSt.fov; camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+      return;
+    }
     const dist = 34, hgt = 11.5;
     _v.copy(_P).addScaledVector(_F, -dist).addScaledVector(_U, hgt);
     const gT = groundAt(_v.clone().normalize());
@@ -418,7 +623,7 @@ async function boot() {
 
   function enterFly(latIn, lonIn, altIn, hdgIn) {
     const wasOrbit = mode === 'orbit';
-    mode = 'fly';
+    mode = 'fly'; S.mode = 'fly';
     planet.visible = false; sunPlane.visible = false; if (starField) starField.visible = false;
     sky.visible = true; ocean.visible = true; aircraft.group.visible = true; sunLight.visible = true; hemiLight.visible = true;
     forest.group.visible = true; forestForce = true;
@@ -432,38 +637,59 @@ async function boot() {
     updateHudMode();
   }
   function exitToOrbit() {
-    mode = 'orbit';
+    mode = 'orbit'; S.mode = 'orbit';
     planet.visible = true; sunPlane.visible = true; if (starField) starField.visible = true;
-    sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false; forest.group.visible = false;
+    sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false;
+    forest.group.visible = false;
     orb.n.copy(S.n).normalize(); orb.dist = R * 2.35; orb.autoResume = 0;
     camera.fov = 62; camera.updateProjectionMatrix();
     updateHudMode();
   }
   function updateHudMode() {
-    const hint = $('hint');
+    const hint = $('hint'), cp = $('compass');
+    if (cp) cp.style.display = mode === 'fly' && !cinema ? 'block' : 'none';
     if (hint) hint.innerHTML = mode === 'orbit'
-      ? '拖动旋转 · 滚轮缩放 · 按 <b>V / Enter</b> 进入飞行（v2-M1：地形流送 + 简化飞行）'
-      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>V</b> 返回轨道';
+      ? '拖动旋转 · 滚轮缩放 · 按 <b>V / Enter</b> 进入飞行 · <b>G</b> 观光巡航 · <b>J</b> 图鉴'
+      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>V</b> 轨道 · <b>N</b> 静音';
   }
 
   /* ================= 主循环 ================= */
-  let fpsEma = 60, hudT = 0, last = performance.now();
+  let fpsEma = 60, hudT = 0, last = performance.now(), audioT = 0;
   function frame(now) {
     requestAnimationFrame(frame);
-    const dt = Math.min(0.05, Math.max(0.001, (now - last) / 1000)); last = now;
-    fpsEma = fpsEma * 0.92 + (1 / dt) * 0.08;
+    const rawDt = (now - last) / 1000;
+    const dt = Math.min(0.05, Math.max(0.001, rawDt)); last = now;
+    fpsEma = fpsEma * 0.92 + (1 / Math.min(0.5, Math.max(0.004, rawDt))) * 0.08;
     if (mode === 'orbit') {
-      if (auto && !orb.drag && now > orb.autoResume) { _q.setFromAxisAngle(_Y, 0.022 * dt); orb.n.applyQuaternion(_q).normalize(); }
+      if (!uiPaused && auto && !orb.drag && now > orb.autoResume) { _q.setFromAxisAngle(_Y, 0.022 * dt); orb.n.applyQuaternion(_q).normalize(); }
       updateOrbitCamera();
+      if (discover) discover.update(dt, orb.n, 0, 0, 'orbit');
+      renderer.render(scene, camera);
+    } else if (uiPaused) {
+      updateFlyCamera(0);
       renderer.render(scene, camera);
     } else {
-      stepFly(dt);
+      let hdgDeg;
+      if (tour.active) { S.elapsed += dt; tour.update(dt, S, camSt); }
+      else stepFly(dt);
       updateFlyCamera(dt);
       updateAircraft(dt);
       updateFlyEnv();
+      skyUni.uTime.value = now * 0.001;
       terrain.update(camera, renderer.domElement.height);
       forest.update(camera, forestForce); forestForce = false;
+      hdgDeg = (((-S.heading * RAD) % 360) + 360) % 360;
+      if (discover) discover.update(dt, S.n, hdgDeg, S.alt, 'fly');
       renderer.render(scene, camera);
+    }
+    // 音频 (20 Hz 更新足够)
+    audioT -= dt;
+    if (audio && audio.ctx && audio.ctx.state === 'running' && audioT <= 0) {
+      audioT = 0.05;
+      try {
+        if (mode === 'fly') audio.update(dt * 4, { mode: 'fly', throttle: S.throttle, rpm: clamp(0.10 + S.throttle * 0.95, 0.10, 1.12), speed: S.speed, ias: S.speed, alt: S.alt, onGround: false, vs: S.vs });
+        else audio.update(dt * 4, { mode: 'orbit', throttle: 0, rpm: 0.2, speed: 0, ias: 0, alt: 0, onGround: false, vs: 0 });
+      } catch (_) { /* */ }
     }
     hudT -= dt;
     if (hudT <= 0) {
@@ -474,13 +700,13 @@ async function boot() {
       $('hFps').textContent = String(Math.round(fpsEma));
       if (mode === 'orbit') {
         $('hInfo').textContent = `轨道 · 数据 ${((albedo.bytes + height.bytes) / 1048576).toFixed(2)}MB`;
-        if ($('hFly')) $('hFly').textContent = '';
+        $('hFly').textContent = '';
       } else {
         const st = terrain.stats();
         const lat = Math.asin(clamp(S.n.y, -1, 1)) * RAD, lon = Math.atan2(S.n.x, S.n.z) * RAD;
         const hd = (((-S.heading * RAD) % 360) + 360) % 360;
-        if ($('hFly')) $('hFly').textContent = `高度 ${Math.round(S.alt)} m · 空速 ${Math.round(S.speed * 3.6)} km/h · 航向 ${Math.round(hd)}° · ${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
-        $('hInfo').textContent = `瓦片 ${st.vis}/${st.tiles} 待建 ${st.pending} · LOD×${st.lod} · 数据 ${((albedo.bytes + height.bytes) / 1048576).toFixed(2)}MB`;
+        $('hFly').textContent = `高度 ${Math.round(S.alt)} m · 空速 ${Math.round(S.speed * 3.6)} km/h · 航向 ${Math.round(hd)}° · ${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
+        $('hInfo').textContent = `瓦片 ${st.vis}/${st.tiles} · 待建 ${st.pending} · 数据 ${((albedo.bytes + height.bytes) / 1048576).toFixed(2)}MB`;
       }
     }
   }
@@ -500,18 +726,25 @@ async function boot() {
   }
 
   window.__v2 = {
-    BUILD, meta, R, world, orbit: orb, camera, scene, renderer, terrain,
-    get mode() { return mode; }, S, env,
-    enterFly, exitToOrbit,
-    forest,
-    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes }),
+    BUILD, meta, R, world, orbit: orb, camera, scene, renderer, terrain, forest,
+    get mode() { return mode; }, S,
+    get discover() { return discover; }, get tour() { return tour; }, get spots() { return spots; }, get routes() { return routes; },
+    get audio() { return audio; },
+    enterFly, exitToOrbit, startTour, stopTour, toggleTourMenu, toggleJournal, flyToSpot,
+    markFound: (id) => (discover ? discover.markFound(id) : false),
+    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false }),
     step: (n = 1, dt = 1 / 30) => {
       for (let i = 0; i < n; i++) {
-        if (mode === 'fly') { stepFly(dt); updateFlyCamera(dt); updateAircraft(dt); updateFlyEnv(); terrain.update(camera, renderer.domElement.height); forest.update(camera, false); }
+        if (mode !== 'fly') break;
+        if (tour.active) { S.elapsed += dt; tour.update(dt, S, camSt); } else stepFly(dt);
+        updateFlyCamera(dt); updateAircraft(dt); updateFlyEnv();
+        terrain.update(camera, renderer.domElement.height); forest.update(camera, false);
+        if (discover) discover.update(dt, S.n, (((-S.heading * RAD) % 360) + 360) % 360, S.alt, 'fly');
       }
     },
     render: () => { renderer.render(scene, camera); },
     setKeys: (arr) => { keys.clear(); for (const c of arr || []) keys.add(c); },
+    ensureAudio: () => { ensureAudio(); return !!audio && audio.started; },
     ready: true,
   };
   console.log('[SHANHAI v2] ' + BUILD + ' ready');

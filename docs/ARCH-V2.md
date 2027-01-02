@@ -271,3 +271,14 @@
 - **v2 森林** `src/v2/forest.js`（`ForestV2`）：三圈 2.0/3.6/5.2 km、`sub` 2×2/1/1、CAP 2800/2600/1200、针叶 18 三角/阔叶 ~50(双团)/灌丛 20；沿用旧版增量槽位 + swap-remove + 3ms 分帧扫描 + 漂移中止；`twForest` 六波林斑同公式；**自定义共享光照 ShaderMaterial**（USE_INSTANCING / USE_INSTANCING_COLOR，与地形同一显示空间光照/雾/ACES），颜色 pow(s,1.87)（叶色 sRGB 0.29–0.48 提亮到自然反射率）；可读 `s.fert` 保底密林。
 - 实测（无头 SwiftShader 1280×720，北冥 800m）：**60fps · 三角 ~351k（地形 ~106k + 树 ~147k + 机/海/天）· draw call 104 · 瓦片 150–165 · 数据 0.40MB · 0 报错**。
 - 留待 M3：天空云层/海面细节、巡航/发现/图鉴/HUD/音频迁移、湖河/奇观场景包、建筑/地标、预算看门狗与后台模式、切 index.html。
+
+### M3 — 体验层全量迁移 + 云/海 + 切默认入口（P2 完成，2027-01-02）
+- **天空云层**：`makeTileNoise(256)` 启动生成一次的可平铺云噪声贴图（R 低频 fbm / G 中频），天穹片元把视线投到高空云板采 2 次（+朝日偏移 1 次做明暗）→ 无逐像素 fbm 的云层与受光；**海面**：共享 detail 贴图滚动两次扰动法线 → 太阳高光破碎/波光。
+- **体验层迁移（全部复用 M41 模块，零重写）**：
+  - `AudioEngine`（world/audio.js）：首次输入 ensureAudio、25Hz `update`（引擎/风噪/配乐/和弦进行）、`chime()/cue()`，N 静音；`visibilitychange` 隐藏时 suspend 音频、回来 resume（后台模式）。
+  - `buildSpots + Discover`：14 胜景发现横幅 + 钟磬声 + 指南针丝带（#compass）+ 最近胜景提示；`flyToSpot` 直接改 S 状态；J 图鉴（14 卡，onOpenChange → uiPaused 暂停世界）。
+  - `buildRoutes + ScenicTour`：4 条单程航线（G 菜单 / 点击开始 / Esc 接管 / 走完自动交还）；环绕段 `tour.camShot` 电影机位按 M41 同公式移植进 v2 `updateFlyCamera`（相机在飞机外侧、注视 0.88 飞机+0.12 奇观中心、直接落位）；片头黑边 `body.cinema` + 标题卡 + 音效。
+  - HUD：飞行行（高度/空速/航向/经纬）+ 瓦片/待建/数据；`uiPaused` 时冻结世界只渲染。
+- **默认入口切换**：`index.html` = v2 页面（`v2.html` 保留为别名）；M41 旧版仍在 `main` 分支与 tag `v1.0-m41` 可回退；`src/m1.js` 等旧代码冻结保留。
+- **实测（无头 Chrome + SwiftShader 软渲染，1280×720）**：飞行 60fps · 三角 ~353k · draw 104 · 瓦片 166–168 待建 0 · 树 2800/2600/1200 · 发现横幅/指南针/图鉴 14 卡/巡航菜单 4 行/巡航环绕机位+标题卡/Esc 接管/音频 running 全通过 · 根入口 轨道→V→飞行→V 往返 · 0 报错。
+- **P2 完成度对照 §5**：✅ 离线烘焙(base albedo/height 0.40MB 替代 12MB) ✅ 地形流送(四叉树+瓦片池+合并批次 2 draw) ✅ 共享材质/贴图驱动片元(无程序 fbm/无逐瓦片贴图) ✅ 单阴影策略=无运行时阴影贴图(顶点法线光照+hillshade 烘焙于底图; 运行时阴影贴图列为 P3 可选) ✅ 贴图化天空/海面 ✅ 植被(增量槽位实例森林, chunk/impostor 未做→预算内用近三圈替代, 远景并入地表顶点色) ✅ 体验层(飞行/巡航/发现/图鉴/指南针/音频/后台节能) ✅ 预算(三角 ≤400k, draw ≤104, 数据 0.40MB, 显存 <20MB)。**未做(P3 内容/可选)**：场景包 JSON 流送与地标/机场/聚落/河流 3D 模型移植、树中景 impostor、运行时阴影贴图、WebGPU 后端、Vite 打包 (仍零构建)。
