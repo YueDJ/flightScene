@@ -1,7 +1,9 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import * as THREE from 'three';
 import { clamp, hash2, pFbm2, pNoise2, smoothstep, wrapDelta } from './noise.js';
 import { terrainHeight, airportInfo } from './scenes.js';
-import { cityInfo, metroRiverMask } from './metropolis.js';
+import { metroHeight, metroGroveFactor, metroRiverX, metroRiverHalf } from './metropolis.js';
+import { scenicX, bayRoadX } from './scenic.js';
 import { genAlpineCell } from './alpine.js';
 import { genSnowCell } from './snow.js';
 import { genForestCell } from './forest.js';
@@ -10,7 +12,6 @@ import { genPlainsCell } from './plains.js';
 import { genHillsCell } from './hills.js';
 
 export const CELL = 256;
-const ROAD_W = 26;      // 含两侧人行道
 
 /* ---------------- 贴图 ---------------- */
 function roadCanvas(vertical) {
@@ -163,17 +164,15 @@ function genCellRaw(sc, cx, cz, out) {
   if (sc.id === 'ocean') { genOceanCell(sc, cx, cz, X0, Z0, h0, out); return; }
   if (sc.id === 'plains') { genPlainsCell(sc, cx, cz, X0, Z0, h0, out); return; }
   if (sc.id === 'hills') { genHillsCell(sc, cx, cz, X0, Z0, h0, out); return; }
-  const urban = sc.id === 'city' ? cityInfo(X0 + CELL / 2, Z0 + CELL / 2, seed) : null;
-  if (urban && urban.kind !== 'none') {
-    genCityCell(sc, cx, cz, X0, Z0, urban, h0, out);
-    return;
-  }
+  if (sc.id === 'city') { genBayCell(sc, cx, cz, X0, Z0, h0, out); return; }
   genNatureCell(sc, cx, cz, X0, Z0, h0, out);
 }
 
 export function genCell(sc, cx, cz, out) {
   genCellRaw(sc, cx, cz, out);
-  const ap = airportInfo(sc);
+  // 星球生态圈: 机场净空由 PlanetWorld 按真实球面机场统一剔除, 这里不做平面世界的机场矩形过滤
+  const ap = sc.planetProv ? null : airportInfo(sc);
+  if (!ap) return;
   const rxLim = ap.coreHW + 18, rzLim = ap.coreHL + 18;
   const treeKeys = { spruce: 1, larch: 1, birch: 1, broadleaf: 1, snowspruce: 1, palm: 1 };
   for (const k in out) {
@@ -201,261 +200,112 @@ export function genCell(sc, cx, cz, out) {
   }
 }
 
-function road(sc, x, z, len, vertical, out, y) {
-  // 沿路采样: 陆地段贴合地面; 城市路段只要触及河道/河岸就整段架桥并落到桥墩上
-  const N = 9;
-  const city = sc.id === 'city';
-  let waterN = 0, landSum = 0, landN = 0, minG = Infinity;
-  const samples = [];
-  for (let i = 0; i < N; i++) {
-    const t = (i + 0.5) / N;
-    const px = vertical ? x : x - len / 2 + t * len;
-    const pz = vertical ? z - len / 2 + t * len : z;
-    const g = terrainHeight(sc, px, pz);
-    const rv = metroRiverMask(px, pz, sc.seed);
-    // 城市: 只要路下有河岸下切 (rv>0.03 时地面已低于台地 1m 以上) 就按整段桥面落到桥墩, 不留悬空路段
-    const wet = city ? (g < 4 || rv > 0.03) : (g < 0.5 || rv > 0.4);
-    samples.push({ px, pz, g, wet });
-    if (g < minG) minG = g;
-    if (wet) waterN++; else { landSum += g; landN++; }
-  }
-  const waterFrac = waterN / N;
-  if (waterFrac > 0.6 && !city) return;
-  const bridge = city ? waterN > 0 : (waterFrac > 0.04 && sc.water !== 'ocean' && sc.water !== 'lake');
-  const landY = landN ? landSum / landN : y;
-  const deckBase = city && bridge ? y : Math.max(landY, city ? y - 0.6 : (bridge ? 9 : landY));
-  const rec = bridge
-    ? { x, y: deckBase - 0.51, z, sx: vertical ? ROAD_W : len, sy: 1.5, sz: vertical ? len : ROAD_W, ry: 0, c: 0xffffff }
-    : { x, y: deckBase + 0.12, z, sx: vertical ? ROAD_W : len, sy: 0.24, sz: vertical ? len : ROAD_W, ry: 0, c: 0xffffff };
-  (vertical ? out.roadV : out.roadH).push(rec);
-  if (bridge) {
-    const top = deckBase + 0.24;
-    // 桥面护栏
-    if (city) {
-      for (const side of [-1, 1]) {
-        const off = side * (ROAD_W / 2 - 0.5);
-        out.detail.push({
-          x: x + (vertical ? off : 0), y: top + 0.55, z: z + (vertical ? 0 : off),
-          sx: vertical ? 0.5 : len, sy: 1.1, sz: vertical ? len : 0.5, ry: 0, c: 0xd0ccc2,
-        });
-      }
-    }
-    for (let i = 0; i < N; i++) {
-      const s = samples[i];
-      if (!s.wet && s.g > top - 0.6) continue;
-      if (i % 2 === 1) continue;
-      const bot = Math.min(s.g, -6) - 2;
-      if (top - bot < 2) continue;
-      out.pier.push({ x: s.px, y: (top + bot) / 2, z: s.pz, sx: 4.8, sy: top - bot, sz: 4.8, ry: 0, c: 0x8f8a80 });
-    }
-  }
-  return minG;
-}
-
-function tree(sc, x, z, out, kind, hgt, ry) {
-  const gh = terrainHeight(sc, x, z);
-  if (gh < 3 || gh > 1100) return;
-  const r = hash2(x | 0, z | 0, sc.seed + 101);
-  const r2 = hash2(x | 0, z | 0, sc.seed + 107);
-  const th = hgt || (8 + r * 7);
-  const yaw = ry != null ? ry : r2 * 6.28;
-  if (kind === 'conifer') {
-    out.spruce.push({ x, y: gh - 0.25, z, sx: th * 0.42, sy: th / 2, sz: th * 0.42, ry: yaw, c: pick(SPRUCE_TINTS, r * 9) });
-  } else if (kind === 'birch') {
-    out.birch.push({ x, y: gh - 0.25, z, sx: th * 0.66, sy: th / 2, sz: th * 0.66, ry: yaw, c: pick(BIRCH_TINTS, r * 11) });
-  } else {
-    const w = th * (0.60 + r * 0.16);
-    out.broadleaf.push({ x, y: gh - 0.25, z, sx: w, sy: th / 2, sz: w, ry: yaw, c: pick(BROAD_TINTS, r * 9) });
-  }
-}
-
-function genCityCell(sc, cx, cz, X0, Z0, urban, h0, out) {
-  const y = urban.plateau;
+/* ---------------- 晨曦湾自然单元格: 林丛 + 草甸孤树 + 散石 + 湖畔农舍 + 风景公路车辆 ---------------- */
+function genBayCell(sc, cx, cz, X0, Z0, h0, out) {
   const seed = sc.seed;
-  const gy = (px, pz) => terrainHeight(sc, px, pz);
+  const cxm = X0 + CELL / 2, czm = Z0 + CELL / 2;
+  // 星球侧用与地形着色器逐位一致的 bayRoadX; 平面世界沿用 scenicX
+  const roadAt = sc.planetProv ? bayRoadX : scenicX;
 
-  // 路网: 每 128m 一条街 (四车道 + 人行道)
-  road(sc, X0 + 128, Z0, CELL, false, out, y);
-  road(sc, X0 + 128, Z0 + 128, CELL, false, out, y);
-  road(sc, X0, Z0 + 64, 102, true, out, y);
-  road(sc, X0, Z0 + 192, 102, true, out, y);
-  road(sc, X0 + 128, Z0 + 64, 102, true, out, y);
-  road(sc, X0 + 128, Z0 + 192, 102, true, out, y);
+  // 风景公路上的车辆 (与地形着色器绘制的公路中心线严格一致)
+  const roadM = roadAt(czm, seed);
+  if (Math.abs(wrapDelta(cxm - roadM)) < CELL / 2 + 250 && hash2(cx, cz, seed + 211) > 0.44) {
+    const nc = 1 + (hash2(cx, cz, seed + 213) > 0.74 ? 1 : 0);
+    for (let i = 0; i < nc; i++) {
+      out.car.push({
+        scenic: true, oz: Z0, pos0: hash2(cx, cz + i, seed + 219) * CELL,
+        dir: hash2(cx + i, cz, seed + 217) > 0.5 ? 1 : -1,
+        speed: 10 + hash2(i, cz, seed + 223) * 7, y: 0,
+        c: pick(CAR_COLORS, hash2(cx + cz, i, seed + 227)),
+      });
+    }
+  }
 
-  const blocks = [[64, 64], [192, 64], [64, 192], [192, 192]];
-  for (let bi = 0; bi < 4; bi++) {
-    const [bx, bz] = blocks[bi];
-    const bX = X0 + bx, bZ = Z0 + bz;
-    const bh = hash2(cx * 4 + bi, cz, seed + 29);
-    const gc = gy(bX, bZ);
-    if (gc < y - 2.5) continue; // 河道占用街区
-    const baseY = Math.max(gc, y - 0.25);
-    const park = (urban.kind !== 'core' && bh > 0.84) || (urban.kind === 'core' && bh > 0.92);
-    if (park) {
-      const n = 16 + Math.floor(bh * 10);
+  const ch = metroHeight(cxm, czm, seed);
+  const gx = (metroHeight(cxm + 42, czm, seed) - metroHeight(cxm - 42, czm, seed)) / 84;
+  const gz = (metroHeight(cxm, czm + 42, seed) - metroHeight(cxm, czm - 42, seed)) / 84;
+  const g = Math.hypot(gx, gz);
+
+  // 林丛: 阔叶大乔木为主, 云杉 / 白桦点缀 (平面模式用; 星球模式的树由 PlanetWorld 固定格子散布)
+  if (!sc.skipTrees && ch > 4.5 && ch < 780) {
+    const ff = metroGroveFactor(cxm, czm, ch, g, seed);
+    if (ff > 0.02) {
+      const n = Math.round(ff * 84 * (sc.lod ?? 1));
       for (let i = 0; i < n; i++) {
-        const rx = hash2(cx * 9 + i, cz * 3 + bi, seed + 41), rz = hash2(cx * 5, cz * 7 + i + bi, seed + 53);
-        const px = bX - 42 + rx * 84, pz = bZ - 42 + rz * 84;
-        const k = hash2(i, bi, seed + 61);
-        const kind = k > 0.72 ? 'conifer' : k > 0.60 ? 'birch' : 'broad';
-        tree(sc, px, pz, out, kind, 9.5 + rx * 7);
-      }
-      continue;
-    }
-    if (urban.kind === 'core') {
-      const n = 2 + (bh > 0.55 ? 1 : 0);
-      const cells = [[0, 0], [1, 0], [0, 1], [1, 1], [0.5, 0.5]];
-      for (let i = 0; i < n; i++) {
-        const [qx, qz] = cells[(i + (bh > 0.7 ? 3 : 0)) % 4];
-        const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
-        const rh = hash2(cx + i + bi, cz - i, seed + 67);
-        const w = 20 + rh * 15, d = 20 + rx * 15;
-        const px = bX - 25 + qx * 50 + (rx - 0.5) * 9;
-        const pz = bZ - 25 + qz * 50 + (rz - 0.5) * 9;
-        const g = gy(px, pz);
-        if (g < y - 1.2) continue;
-        // 越靠城市中心越高, 形成天际线
-        const centerK = clamp(1.34 - urban.d / 1500, 0.38, 1.34);
-        const hgt = Math.min(255, (46 + Math.pow(rh, 2.0) * 290) * centerK);
-        const tint = pick(GLASS_TINT, rh);
-        out.tower.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: tint });
-        // 退台塔冠
-        if (hgt > 95) {
-          const th2 = 10 + rx * 24;
-          const w2 = w * (0.62 + rz * 0.14);
-          out.top.push({ x: px + (rx - 0.5) * 3, y: g + hgt + th2 / 2 - 0.8, z: pz + (rz - 0.5) * 3, sx: w2, sy: th2, sz: w2 * (0.8 + rh * 0.2), ry: 0, c: pick(GLASS_TINT, rx) });
-          // 天线 / 桅杆
-          if (rh > 0.52) {
-            const sh = 8 + rx * 10;
-            out.detail.push({ x: px, y: g + hgt + th2 + sh / 2 - 0.6, z: pz, sx: 1.3, sy: sh, sz: 1.3, ry: 0, c: 0x9aa0a6 });
-          }
-        }
-        // 屋顶设备
-        const nd = 1 + Math.floor(rz * 3);
-        for (let k = 0; k < nd; k++) {
-          out.detail.push({
-            x: px - w * 0.28 + hash2(k, i + bi, seed + 71) * w * 0.56, y: g + hgt + 1.0, z: pz - d * 0.28 + hash2(i, k + bi, seed + 73) * d * 0.56,
-            sx: 3.4 + rx * 4.5, sy: 3.0, sz: 3.4 + rz * 4.5, ry: 0, c: 0xb8b4ac,
-          });
-        }
-        // 街角行道树
-        for (let k = 0; k < 3; k++) {
-          const side = k === 0 ? -1 : 1;
-          const tpx = k === 2 ? px + side * (w / 2 + 9) : px + (k === 0 ? -1 : 1) * (w * 0.26);
-          const tpz = k === 2 ? pz : pz + side * (d / 2 + 9);
-          if (Math.abs(tpx - bX) < 46 && Math.abs(tpz - bZ) < 46) tree(sc, tpx, tpz, out, 'broad', 8.5 + rx * 4);
+        const rx = hash2(cx * 13 + i, cz * 17, seed + 83), rz = hash2(cx * 19, cz * 23 + i, seed + 97);
+        const tx = X0 + rx * CELL, tz = Z0 + rz * CELL;
+        const clump = pNoise2(tx, tz, seed + 147, 0.0065);
+        const keep = 0.10 + 0.94 * smoothstep(0.30, 0.45, clump);
+        if (hash2(cx * 3 + i * 7, cz * 5 + i * 11, seed + 149) > keep) continue;
+        const gh = metroHeight(tx, tz, seed);
+        if (gh < 4.5 || gh > 780) continue;
+        if (Math.abs(wrapDelta(tx - roadAt(tz, seed))) < 17) continue;
+        const r = hash2(i + cx * 3, cz * 5, seed + 101);
+        const r2 = hash2(i * 7 + cx, cz * 3 + 1, seed + 103);
+        const gy = gh - 0.25;
+        if (r < 0.14 && gh < 340) {
+          const hgt = 12 + r2 * 8;
+          out.birch.push({ x: tx, y: gy, z: tz, sx: hgt * 0.66, sy: hgt / 2, sz: hgt * 0.66, ry: r2 * 6.28, c: pick(BIRCH_TINTS, r * 11) });
+        } else if (r < 0.32) {
+          const hgt = 18 + r2 * 14;
+          out.spruce.push({ x: tx, y: gy, z: tz, sx: hgt * 0.42, sy: hgt / 2, sz: hgt * 0.42, ry: r2 * 6.28, c: pick(SPRUCE_TINTS, r * 9) });
+        } else {
+          const hgt = 16 + r2 * 14;
+          const w = hgt * (0.62 + r * 0.16);
+          out.broadleaf.push({ x: tx, y: gy, z: tz, sx: w, sy: hgt / 2, sz: w, ry: r2 * 6.28, c: pick(BROAD_TINTS, r * 9) });
         }
       }
-    } else if (urban.kind === 'urban') {
-      const bigTower = bh > 0.80;
-      if (bigTower) {
-        const rx = hash2(cx * 7 + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + bi, seed + 53);
-        const rh = hash2(cx + bi, cz, seed + 67);
-        const w = 23 + rh * 9, d = 23 + rx * 9;
-        const px = bX + (rx - 0.5) * 16, pz = bZ + (rz - 0.5) * 16;
-        const g = gy(px, pz);
-        if (g > y - 1.2) {
-          const hgt = 72 + rh * 58;
-          out.tower.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: pick(GLASS_TINT, rh) });
-          out.top.push({ x: px, y: g + hgt + 8, z: pz, sx: w * 0.66, sy: 17, sz: d * 0.66, ry: 0, c: pick(GLASS_TINT, rx) });
-          out.detail.push({ x: px, y: g + hgt + 18.5, z: pz, sx: 1.1, sy: 14, sz: 1.1, ry: 0, c: 0x9aa0a6 });
-          for (let k = 0; k < 4; k++) {
-            const a = k * Math.PI / 2 + 0.6;
-            tree(sc, px + Math.cos(a) * (w * 0.72), pz + Math.sin(a) * (d * 0.72), out, k === 1 ? 'conifer' : 'broad', 9 + rx * 4);
-          }
-        }
-        continue;
-      }
-      const n = 4 + Math.floor(bh * 3);
-      for (let i = 0; i < n; i++) {
-        const gx = i % 2, gz = Math.floor(i / 2) % 2;
-        const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
-        const rh = hash2(cx + i + bi, cz - i, seed + 67);
-        const w = 16 + rh * 10, d = 15 + rx * 10;
-        const hgt = 14 + Math.pow(rh, 1.35) * 40;
-        const px = bX - 25 + gx * 46 + rx * 8, pz = bZ - 25 + gz * 46 + rz * 8;
-        const g = gy(px, pz);
-        if (g < y - 1.2) continue;
-        out.mid.push({ x: px, y: g + hgt / 2, z: pz, sx: w, sy: hgt, sz: d, ry: 0, c: pick(WALL_MID, rh) });
-        out.detail.push({ x: px + w * 0.18, y: g + hgt + 0.9, z: pz - d * 0.15, sx: w * 0.3, sy: 2.2, sz: d * 0.3, ry: 0, c: 0xa8a49c });
-        if (rz > 0.35) tree(sc, px + (gx ? 1 : -1) * (w / 2 + 7), pz + (gz ? 1 : -1) * (d / 2 + 7), out, rz > 0.8 ? 'conifer' : 'broad', 8 + rx * 5);
-      }
-    } else { // suburb
-      // 2 排 × 4 列 独栋住宅 + 院落树
-      for (let row = 0; row < 2; row++) {
-        for (let col = 0; col < 4; col++) {
-          const i = row * 4 + col;
-          const rx = hash2(cx * 7 + i + bi, cz * 3, seed + 41), rz = hash2(cx * 5, cz * 11 + i + bi, seed + 53);
-          const rh = hash2(cx + i + bi, cz - i, seed + 67);
-          const w = 11.5 + rh * 4.5, d = 9.5 + rx * 3.5;
-          const wh = 5.2 + rh * 3.2, rh2 = 3.0 + rz * 2.2;
-          const px = bX - 39 + col * 26 + (rx - 0.5) * 4;
-          const pz = bZ - 27 + row * 54 + (rz - 0.5) * 4;
-          const g = gy(px, pz);
-          if (g < y - 1.2) continue;
-          const ry = (row === 1 ? Math.PI : 0) + (rz - 0.5) * 0.08;
-          out.house.push({ x: px, y: g + wh / 2, z: pz, sx: w, sy: wh, sz: d, ry, c: pick(WALL_HOUSE, rh) });
-          out.roof.push({ x: px, y: g + wh - 0.15, z: pz, sx: w * 1.16, sy: rh2, sz: d * 1.18, ry, c: pick(ROOF_HOUSE, rz) });
-          if (hash2(i, bi + cx, seed + 71) > 0.42) {
-            tree(sc, px + (col % 2 ? 1 : -1) * (w / 2 + 5.5), pz + (row ? 1 : -1) * (d / 2 + 5.5), out, hash2(i, cz, seed + 73) > 0.82 ? 'conifer' : 'broad', 7.5 + rx * 5);
-          }
+    } else if (ch > 12 && ch < 500 && g < 0.3 && hash2(cx, cz, seed + 173) > 0.84) {
+      // 开阔草甸上的孤树
+      const tx = X0 + hash2(cx * 7, cz * 11, seed + 175) * CELL;
+      const tz = Z0 + hash2(cx * 13, cz * 5, seed + 177) * CELL;
+      if (Math.abs(wrapDelta(tx - roadAt(tz, seed))) > 18) {
+        const gh = metroHeight(tx, tz, seed);
+        if (gh > 9 && gh < 540) {
+          const r2 = hash2(cx, cz, seed + 179);
+          const hgt = 17 + r2 * 11;
+          const w = hgt * 0.72;
+          out.broadleaf.push({ x: tx, y: gh - 0.25, z: tz, sx: w, sy: hgt / 2, sz: w, ry: r2 * 6.28, c: pick(BROAD_TINTS, r2 * 9) });
         }
       }
     }
   }
 
-  // 行道树 (沿本格两条横向街道与两条纵向街道)
-  const treeP = urban.kind === 'core' ? 0.42 : urban.kind === 'urban' ? 0.62 : 0.58;
-  for (const rz of [0, 128]) {
-    for (let i = 0; i < 8; i++) {
-      const tx = X0 + 18 + i * 32 + (hash2(cx * 3 + i, cz + rz, seed + 83) - 0.5) * 8;
-      if (Math.abs(tx - X0) < 18 || Math.abs(tx - (X0 + 128)) < 18 || Math.abs(tx - (X0 + 256)) < 18) continue;
-      for (const side of [-1, 1]) {
-        if (hash2(cx * 5 + i, cz * 7 + rz + side, seed + 89) > treeP) continue;
-        const tz = Z0 + rz + side * 12.2;
-        const gh = gy(tx, tz);
-        if (gh < y - 2) continue;
-        tree(sc, tx, tz, out, hash2(i, side + rz, seed + 91) > 0.85 ? 'conifer' : 'broad', 8.5 + hash2(i, cx, seed + 93) * 4.5);
-      }
-    }
-  }
-  for (const rx of [0, 128]) {
-    for (const seg of [64, 192]) {
-      for (let i = 0; i < 3; i++) {
-        const tz = Z0 + seg - 36 + i * 36 + (hash2(cx + i, cz * 3 + seg, seed + 95) - 0.5) * 8;
-        for (const side of [-1, 1]) {
-          if (hash2(cx * 7 + i, cz * 5 + seg + side, seed + 97) > treeP) continue;
-          const tx = X0 + rx + side * 12.2;
-          const gh = gy(tx, tz);
-          if (gh < y - 2) continue;
-          tree(sc, tx, tz, out, 'broad', 8.5 + hash2(i, cz, seed + 99) * 4);
-        }
-      }
+  // 草坡与河岸散石
+  if (ch > 3 && ch < 430 && g < 0.34) {
+    const nb = Math.floor(hash2(cx * 7, cz * 13, seed + 161) * (ch < 14 ? 3.0 : 1.4) * (sc.lod ?? 1));
+    for (let i = 0; i < nb; i++) {
+      const rx = hash2(cx * 17 + i, cz * 19, seed + 163), rz = hash2(cx * 23, cz * 29 + i, seed + 167);
+      const x = X0 + rx * CELL, z = Z0 + rz * CELL;
+      if (Math.abs(wrapDelta(x - roadAt(z, seed))) < 12) continue;
+      const h = metroHeight(x, z, seed);
+      if (h < 0.25 || h > 430) continue;
+      const wet = h < 2.4;
+      const s = (wet ? 0.65 : 1.1) + rx * (wet ? 1.3 : 2.4);
+      out.rock.push({
+        x, y: h + s * 0.12, z, sx: s, sy: s * (0.55 + rz * 0.3), sz: s * (0.8 + rx * 0.35),
+        ry: rz * 6.28, c: wet ? pick(ROCK_TINTS, rz * 11) : pick(ROCK_TINTS, rx * 11),
+      });
     }
   }
 
-  // 路灯
-  for (const [lx, lz] of [[13, 13], [115, 115], [141, 141], [13, 141]]) {
-    const lg = gy(X0 + lx, Z0 + lz);
-    if (lg < y - 1.2) continue;
-    out.lamp.push({ x: X0 + lx, y: lg + 3.6, z: Z0 + lz, sx: 1, sy: 7.2, sz: 1, ry: 0, c: 0x3a4048 });
-    out.lampHead.push({ x: X0 + lx, y: lg + 7.4, z: Z0 + lz, sx: 1, sy: 1, sz: 1, ry: 0, c: 0xffd9a0 });
-  }
-
-  // 车流: 四车道, 分布在本格街道上
-  const nc = 2 + Math.floor(h0 * 3);
-  for (let i = 0; i < nc; i++) {
-    const vert = hash2(cx + i * 3, cz, seed + 113) > 0.5;
-    const dir = hash2(cx, cz + i * 5, seed + 127) > 0.5 ? 1 : -1;
-    const roadIdx = hash2(i, cx + cz, seed + 131) > 0.5 ? 128 : 0;
-    const laneOff = dir * (hash2(i * 3, cz, seed + 133) > 0.5 ? 2.3 : 6.8);
-    const lane = (vert ? X0 + roadIdx : Z0 + roadIdx) + laneOff;
-    out.car.push({
-      vert, lane, dir, pos0: hash2(cx * 3 + i, cz, seed + 137) * CELL,
-      ox: X0, oz: Z0,
-      speed: 11 + hash2(i, cz, seed + 139) * 8, y: y + 0.92,
-      c: pick(CAR_COLORS, hash2(cx + cz, i, seed + 149)),
-    });
+  // 河湾 / 湖畔零星农舍 (少量建筑点缀, 约每 10 格才有一处)
+  if (ch > 6 && ch < 95 && g < 0.26 && h0 > 0.90) {
+    const nHouses = 1 + Math.floor(hash2(cx, cz, seed + 611) * 2);
+    for (let i = 0; i < nHouses; i++) {
+      const zz = Z0 + 30 + hash2(cx * 5 + i, cz * 7, seed + 613) * (CELL - 60);
+      const side = hash2(cx + i, cz * 3, seed + 617) > 0.5 ? 1 : -1;
+      const tx = metroRiverX(zz, seed) + side * (metroRiverHalf(zz, seed) + 80 + hash2(cx + i * 3, cz, seed + 619) * 220);
+      if (Math.abs(wrapDelta(tx - roadAt(zz, seed))) < 24) continue;
+      const th = metroHeight(tx, zz, seed);
+      if (th < 5.5 || th > 95) continue;
+      const w = 8.5 + hash2(i, cx * 3, seed + 623) * 4.5;
+      const d = 7 + hash2(i, cz * 3, seed + 631) * 3.5;
+      const wh = 4.2 + hash2(cx + i, cz + i, seed + 641) * 1.8;
+      const ry = (hash2(i, cx, seed + 643) - 0.5) * 0.5;
+      out.house.push({ x: tx, y: th + wh / 2 - 0.3, z: zz, sx: w, sy: wh, sz: d, ry, c: pick(WALL_HOUSE, hash2(i, cx + cz, seed + 647)) });
+      out.roof.push({ x: tx, y: th + wh - 0.45, z: zz, sx: w * 1.24, sy: 3.4 + wh * 0.24, sz: d * 1.24, ry, c: pick(ROOF_HOUSE, hash2(i, cx + cz, seed + 653)) });
+    }
   }
 }
 

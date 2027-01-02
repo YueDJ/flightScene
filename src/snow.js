@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 
 /* ============================================================
@@ -130,7 +131,7 @@ export function genSnowCell(sc, cx, cz, X0, Z0, h0, out) {
   const g = Math.hypot(gx, gz);
 
   // 积雪云杉林
-  if (ch > 3 && ch < 780) {
+  if (!sc.skipTrees && ch > 3 && ch < 780) {
     const ff = snowForestFactor(cxm, czm, ch, g, seed);
     if (ff > 0.02) {
       const n = Math.round(ff * 135 * (sc.lod ?? 1));

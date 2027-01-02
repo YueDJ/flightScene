@@ -1,12 +1,13 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { clamp, lerp, smoothstep, wrapDelta } from './noise.js';
-import { scenicX, riverMask } from './scenic.js';
+import { scenicX, bayRoadX, riverMask } from './scenic.js';
 import { alpineHeight, alpineColor, alpineRoadX, alpineRiverX, alpineLakeMask } from './alpine.js';
 import { snowHeight, snowColor, snowRiverX, snowLakeMask } from './snow.js';
 import { forestHeight, forestColor, forestRiverX, forestLakeMask } from './forest.js';
 import { oceanHeight, oceanColor } from './ocean.js';
 import { plainsHeight, plainsColor, plainsRiverX, plainsLakeMask } from './plains.js';
 import { hillsHeight, hillsColor, hillsRiverX, hillsLakeMask } from './hills.js';
-import { metroHeight, metroColor, cityInfo } from './metropolis.js';
+import { metroHeight, metroColor, cityInfo, metroRiverX, metroLakeMask } from './metropolis.js';
 
 /* ============================================================
    内置场景系统 · 全部画面程序化生成, 风格对标《城市天际线》
@@ -30,16 +31,16 @@ export const SCENES = [
     art: { sky: ['#5f8ec2', '#d6e4ee'], sun: '#fff3d8', far: '#8ba6bc', mid: '#3f6a58', near: '#5c8a5a', water: '#2a6b72', accent: '#eef2f6' },
   },
   {
-    id: 'city', name: '阳光都市', en: 'SUNSHINE CITY',
-    desc: '河流穿城而过，玻璃塔楼与坡顶住宅沿街铺展，河面倒映整条天际线。',
-    tags: ['城市', '河流', '天际线', '晴'],
+    id: 'city', name: '晨曦湾', en: 'SUNRISE BAY',
+    desc: '河湾穿过草甸与林丛，湖面映着远山，一条风景公路沿湾蜿蜒。',
+    tags: ['河谷', '草甸', '林丛', '湖湾', '晴'],
     startHour: 15.2, cloud: 0.42, snow: 0, water: 'river', startAt: 4300,
     waterDeep: 0x123a48, waterShallow: 0x2c6c74, fogTint: [0.74, 0.80, 0.84], fogFar: 22000, fogNear: 1350,
     skyTint: [1, 1, 1], treeMix: 0.8,
     scatter: { r: 6200, ahead: 9000, back: 2200 }, hmapSpan: 22000,
     wave: { amp: 0.85, freq: 1.05, slopeMax: 0.32, foam: 0, shallow: 0.28 },
     fx: { road: null, lane: 2.4, snowLine: 1150, snowVar: 420, forest: null, shore: 'quay', rock: [0.13, 0.30] },
-    art: { sky: ['#7fa8c8', '#cfe0e8'], sun: '#f4e4c0', far: '#93a8b6', mid: '#6f8f5a', near: '#7d9a63', water: '#3f7f88', accent: '#d8d2c4' },
+    art: { sky: ['#7fa8c8', '#cfe0e8'], sun: '#f4e4c0', far: '#93a8b6', mid: '#5f8a56', near: '#7d9a63', water: '#3f8f96', accent: '#d8d2c4' },
   },
   {
     id: 'snow', name: '雪岭冰川', en: 'FROZEN PEAKS',
@@ -108,7 +109,7 @@ export const sceneById = id => SCENES.find(s => s.id === id) || SCENES[0];
 /* 沿航程的公路中心线 (渲染侧与散布侧共用) */
 export function roadXAt(sc, z) {
   if (sc.id === 'alpine') return alpineRoadX(z, sc.seed);
-  if (sc.id === 'city') return 0;
+  if (sc.id === 'city') return sc.planetProv ? bayRoadX(z, sc.seed) : scenicX(z, sc.seed);
   return scenicX(z, sc.seed);
 }
 
@@ -129,7 +130,7 @@ function baseTerrainHeight(sc, x, z) {
 
 const AIRPORT_META = {
   alpine: { code: 'ZALP', name: '镜湖机场' },
-  city: { code: 'ZSUN', name: '都会机场' },
+  city: { code: 'ZSUN', name: '晨曦湾机场' },
   snow: { code: 'ZFRZ', name: '冰川机场' },
   forest: { code: 'ZEMR', name: '林海机场' },
   ocean: { code: 'ZAZR', name: '珊瑚机场' },
@@ -141,6 +142,7 @@ export const AIRPORT_BLEND = 420;
 
 // 确定性选址: 只用未整平的 baseTerrainHeight, 不递归 terrainHeight; 避开城区并优先平缓陆地
 export function airportInfo(sc) {
+  if (sc.airport && sc.id === 'planet') return sc.airport;
   const key = `${sc.id}:${sc.seed}`;
   if (_apCache.has(key)) return _apCache.get(key);
   const len = sc.id === 'ocean' ? 1150 : 1560;
@@ -191,6 +193,7 @@ export function inAirportBox(ap, x, z, padX = 0, padZ = 0) {
 }
 
 export function terrainHeight(sc, x, z) {
+  if (sc.localHeight) return sc.localHeight(x, z);
   const base = baseTerrainHeight(sc, x, z);
   const ap = airportInfo(sc);
   const dx = Math.abs(wrapDelta(x - ap.x)), dz = Math.abs(wrapDelta(z - ap.z));
@@ -208,6 +211,7 @@ export function urbanAt(sc, x, z) {
 
 /* ---------------- 地形颜色 (线性空间输出) ---------------- */
 export function terrainColor(sc, x, z, h, slope, out) {
+  if (sc.localColor) return sc.localColor(x, z, h, slope, out);
   const seed = sc.seed;
   switch (sc.id) {
     case 'alpine': return alpineColor(x, z, h, slope, seed, out);
@@ -224,6 +228,7 @@ export function terrainColor(sc, x, z, h, slope, out) {
 
 /* ---------------- 区域标签 (HUD) ---------------- */
 export function zoneLabel(sc, x, z, h) {
+  if (sc.localZone) return sc.localZone(x, z, h);
   const seed = sc.seed;
   if (sc.id === 'alpine') {
     const rx = alpineRiverX(z, seed);
@@ -270,12 +275,13 @@ export function zoneLabel(sc, x, z, h) {
     return '金色麦田';
   }
   if (sc.id === 'city') {
-    if (h < 0.5) return '穿城河道';
-    const c = cityInfo(x, z, seed);
-    if (c.kind === 'core') return '市中心 · 塔楼群';
-    if (c.kind === 'urban') return '城区 · 街区';
-    if (c.kind === 'suburb') return '郊区 · 住宅带';
-    return h > 500 ? '远山山脊' : '乡野 · 牧场林地';
+    const lake = metroLakeMask(z, seed);
+    if (h < 0.5) return lake > 0.5 ? '晨曦湖面' : '晨曦河湾';
+    if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 200) return '河湾公路';
+    if (h > 520) return '晨曦高地';
+    if (h > 150) return '河湾丘陵';
+    if (lake > 0.42) return '湖畔草甸';
+    return '晨曦草甸';
   }
   if (h < 0.5) return '镜湖水面';
   if (Math.abs(wrapDelta(x - scenicX(z, seed))) < 200) return '环湖公路';

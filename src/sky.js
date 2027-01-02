@@ -1,10 +1,11 @@
+// [PARTIAL-LEGACY] 旧 Sky/SkyDome 供 legacy.html 使用；M1 新场景仅复用其中的 skyPalette()（环境配色），穹顶/雾/光照由 src/m1.js updateEnv + PlanetView.domeMat 接管。
 import * as THREE from 'three';
 import { clamp, lerp, smoothstep } from './noise.js';
 
 const SKY_VERT = `
 varying vec3 vDir;
 void main(){
-  vDir = normalize(position);
+  vDir = normalize(mat3(modelMatrix) * position);
   vec4 mv = modelViewMatrix * vec4(position,1.0);
   gl_Position = projectionMatrix * mv;
 }`;
@@ -16,6 +17,9 @@ uniform vec3 uSunDir; uniform vec3 uMoonDir;
 uniform float uNight; uniform float uSunEl;
 uniform vec3 uCamPos; uniform float uCloudCov; uniform float uCloudOn; uniform float uCloudT; uniform float uRefl;
 uniform sampler2D uCloudTex; uniform float uCloudSteps;
+uniform vec3 uLocalUp; uniform vec3 uEast; uniform vec3 uNorth; uniform float uPlanetR;
+float altOf(vec3 p){ return dot(p, uLocalUp) - uPlanetR; }
+float upOf(vec3 d){ return dot(d, uLocalUp); }
 float hash(vec3 p){ p = fract(p*0.3183099 + vec3(0.1,0.2,0.3)); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
 float clHash(vec2 p){ p = fract(p*vec2(127.1, 311.7)); p += dot(p, p + 34.5); return fract(p.x*p.y); }
 float clNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
@@ -24,7 +28,7 @@ float clNoise(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.0-2.0*f);
 float clFbm2(vec2 p){ float v = 0.5*clNoise(p); p = p*2.03 + vec2(11.3, 7.1); v += 0.25*clNoise(p); return v / 0.75; }
 float clFbm3(vec2 p){ float v = 0.5*clNoise(p); p = p*2.03 + vec2(11.3, 7.1); v += 0.25*clNoise(p); p = p*2.03 + vec2(3.7, 9.2); v += 0.125*clNoise(p); return v / 0.875; }
 
-// 体积云密度: 预生成可平铺多通道噪声, 低频团簇 + 随高度偏移切片形成准 3D 侵蚀细节
+// 体积云密度: 经典积云配方 (大尺度高度切变使不同高度切完全不同的团块, 粗步长随机积分形成蓬松 3D 云塔)
 float cloudDensity(vec2 wp, float hf, float cov, float detail) {
   vec2 uv = wp * 0.000082;
   float n1 = texture2D(uCloudTex, uv + vec2(hf * 0.065, -hf * 0.045)).r;
@@ -42,9 +46,18 @@ float cloudDensity(vec2 wp, float hf, float cov, float detail) {
   }
   return clamp(d, 0.0, 1.0);
 }
+// 射线与球面壳层 (半径 rS) 的 [tNear, tFar] 区间 (相机在壳内时 tNear=0)
+vec2 shellSpan(float rc, float b, float rS) {
+  float disc = b * b + rS * rS - rc * rc;
+  if (disc <= 0.0) return vec2(1.0, -1.0);
+  float sq = sqrt(disc);
+  return vec2(max(0.0, -b - sq), max(0.0, -b + sq));
+}
 void main(){
   vec3 d = normalize(vDir);
-  float up = clamp(d.y, 0.0, 1.0);
+  float ud = upOf(d);
+  float up = clamp(ud, 0.0, 1.0);
+  float camAlt = altOf(uCamPos);
   float sd = dot(d, uSunDir);
   // 瑞利式渐变: 天顶深邃, 向地平线快速过渡
   vec3 col = mix(uHorizon, uZenith, pow(up, 0.46));
@@ -54,7 +67,7 @@ void main(){
   col = mix(col, uHorizon * vec3(1.08, 1.03, 0.95), band * 0.30);
   col += uSunColor * band * sunSide * 0.10 * (1.0 - uNight * 0.8);
   // below-horizon haze
-  col = mix(col, uHorizon*0.92, smoothstep(0.0,-0.12,d.y));
+  col = mix(col, uHorizon*0.92, smoothstep(0.0,-0.12,ud));
   // 米氏散射: 太阳周围宽辉光 + 收紧光晕
   float glow = pow(max(sd,0.0), 6.0);
   col += uSunColor * glow * 0.15 * (1.0-uNight*0.75);
@@ -71,20 +84,21 @@ void main(){
   col += vec3(0.82,0.86,0.95) * mdisc * (0.9*uNight+0.1);
   col += vec3(0.5,0.55,0.7) * pow(max(md,0.0), 60.0) * 0.12 * uNight;
   // stars
-  if(uNight > 0.02 && d.y > 0.0){
+  if(uNight > 0.02 && ud > 0.0){
     vec3 cell = floor(d * 260.0);
     float h = hash(cell);
     vec3 fc = fract(d * 260.0) - 0.5;
     float star = step(0.9965, h) * smoothstep(0.2, 0.03, length(fc));
     float tw = 0.6 + 0.4*sin(h*900.0 + cell.x*3.1);
-    col += vec3(0.9,0.93,1.0) * star * tw * uNight * smoothstep(0.0,0.2,d.y) * 0.9;
+    col += vec3(0.9,0.93,1.0) * star * tw * uNight * smoothstep(0.0,0.2,ud) * 0.9;
   }
   // 卷云: 更高空的纤细丝缕 (约 9km), 只在部分天区成片出现, 斜向风切拉伸
-  if (uCloudOn > 0.5 && d.y > 0.015) {
-    float tHi = (9000.0 - uCamPos.y) / max(d.y, 0.015);
-    vec2 hp = uCamPos.xz + d.xz * tHi - vec2(uCloudT * 18.0, uCloudT * 7.5);
+  if (uCloudOn > 0.5 && ud > 0.015) {
+    float tHi = (9000.0 - camAlt) / max(ud, 0.015);
+    vec3 pHi = uCamPos + d * tHi;
+    vec2 hp = vec2(dot(pHi, uEast), dot(pHi, uNorth)) - vec2(uCloudT * 18.0, uCloudT * 7.5);
     float patchM = smoothstep(0.54, 0.82, clFbm2(hp * 0.000034 + vec2(2.3, 6.1)));
-    patchM *= (1.0 - smoothstep(36000.0, 85000.0, tHi)) * smoothstep(0.015, 0.10, d.y);
+    patchM *= (1.0 - smoothstep(36000.0, 85000.0, tHi)) * smoothstep(0.015, 0.10, ud);
     if (patchM > 0.002) {
       vec2 hq = hp * 0.00014;
       vec2 hr = vec2(hq.x * 0.82 + hq.y * 0.57, hq.y * 0.82 - hq.x * 0.57);
@@ -105,31 +119,38 @@ void main(){
       }
     }
   }
-  // 体积积云: 1850~3850m slab raymarch, 自阴影 + Beer-Lambert 透射 + 银边前向散射
-  if (uCloudOn > 0.5 && d.y > 0.012 && uCloudCov > 0.01) {
+  if (uCloudOn > 0.5 && uCloudCov > 0.01 && camAlt < 12000.0) {
     const float CB = 1850.0, CT = 3850.0;
-    float dy = max(d.y, 0.012);
-    float tA = (CB - uCamPos.y) / dy, tB = (CT - uCamPos.y) / dy;
-    float t0 = max(0.0, min(tA, tB));
-    float t1 = max(tA, tB);
-    float fadeH = smoothstep(0.016, 0.085, d.y) * (1.0 - smoothstep(26000.0, 52000.0, t0));
-    if (t1 > t0 && fadeH > 0.002) {
-      float dtStep = min(min(t1 - t0, 26000.0) / uCloudSteps, 820.0);
+    // 精确球面壳层交点: 云层随星球曲率环绕地平线, 不再有平面切片的硬截断线
+    float rc = uPlanetR + camAlt;
+    float b = rc * ud;
+    vec2 sA = shellSpan(rc, b, uPlanetR + CB);
+    vec2 sB = shellSpan(rc, b, uPlanetR + CT);
+    float t0, t1;
+    if (camAlt < CB) { t0 = sA.y; t1 = sB.y; }
+    else if (camAlt > CT) { t0 = sB.x; t1 = sA.x; }
+    else { t0 = 0.0; t1 = min(sA.y > 0.0 ? sA.y : 1e9, sB.y); }
+    float fadeH = (1.0 - smoothstep(34000.0, 66000.0, t0)) * (1.0 - smoothstep(9500.0, 12000.0, camAlt));
+    if (t1 > t0 && t1 - t0 > 40.0 && fadeH > 0.002) {
+      float dtStep = min(min(t1 - t0, 26000.0) / max(uCloudSteps, 1.0), 820.0);
       float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       vec2 wind = vec2(uCloudT * 9.0, uCloudT * 3.4);
+      vec2 sunTan = vec2(dot(uSunDir, uEast), dot(uSunDir, uNorth));
+      float sunLocalY = dot(uSunDir, uLocalUp);
       float T = 1.0;
       vec3 acc = vec3(0.0);
       float fwd = pow(max(sd, 0.0), 9.0);
-      float sunUp = smoothstep(-0.06, 0.08, uSunDir.y);
-      for (int i = 0; i < 16; i++) {
+      float sunUp = smoothstep(-0.06, 0.08, sunLocalY);
+      for (int i = 0; i < 20; i++) {
         if (float(i) >= uCloudSteps || T < 0.035) break;
         float t = t0 + (float(i) + jit) * dtStep;
         vec3 p = uCamPos + d * t;
-        float hf = clamp((p.y - CB) / (CT - CB), 0.0, 1.0);
-        vec2 wp = p.xz - wind;
-        float den = cloudDensity(wp, hf, uCloudCov, 1.0);
+        float hf = clamp((altOf(p) - CB) / (CT - CB), 0.0, 1.0);
+        vec2 wp = vec2(dot(p, uEast), dot(p, uNorth)) - wind;
+        float detAmt = 1.0 - smoothstep(12000.0, 30000.0, t);
+        float den = cloudDensity(wp, hf, uCloudCov, detAmt);
         if (den > 0.003) {
-          float denS = cloudDensity(wp + uSunDir.xz * 290.0, clamp(hf + uSunDir.y * 290.0 / (CT - CB), 0.0, 1.0), uCloudCov, 0.0);
+          float denS = cloudDensity(wp + sunTan * 290.0, clamp(hf + sunLocalY * 290.0 / (CT - CB), 0.0, 1.0), uCloudCov, 0.0);
           float beer = exp(-denS * 3.4) * sunUp;
           float powder = 1.0 - exp(-den * 4.2);
           vec3 litC = mix(uSunColor, vec3(1.0), 0.32) * 1.34;
@@ -138,6 +159,8 @@ void main(){
           vec3 cCol = mix(ambC, litC, shadeK);
           cCol += uSunColor * fwd * 0.42 * beer * powder;
           cCol *= mix(0.22, 1.0, sunUp);
+          float aer = 1.0 - exp(-t * 0.000028);
+          cCol = mix(cCol, uHorizon * mix(0.78, 1.02, sunUp), aer * 0.48);
           float alpha = clamp(1.0 - exp(-den * dtStep * 0.0115), 0.0, 1.0);
           acc += T * cCol * alpha;
           T *= 1.0 - alpha;
@@ -157,16 +180,20 @@ function mixC(a, b, t) { return [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(
 const _snapV = new THREE.Vector3();
 const _snapInv = new THREE.Matrix4();
 const _snapDelta = new THREE.Vector3();
+const _flatUp = new THREE.Vector3(0, 1, 0);
+const _tmpE = new THREE.Vector3(), _tmpN = new THREE.Vector3();
+const _tmpM = new THREE.Matrix4(), _tmpN2 = new THREE.Vector3();
 
 // keyframed sky palette by sun elevation (degrees)
 const KEYS = [
+  // M25 写实天空: 正午天顶深蓝、地平线偏灰白雾霭 (旧地平线偏青蓝过饱和); 晨昏暖色收敛
   { el: -18, zen: [0.012, 0.02, 0.05], hor: [0.03, 0.045, 0.085], sun: [0.6, 0.65, 0.8], fog: [0.035, 0.05, 0.095], light: 0.0 },
-  { el: -6,  zen: [0.03, 0.05, 0.12],  hor: [0.13, 0.11, 0.19], sun: [0.92, 0.56, 0.38], fog: [0.12, 0.11, 0.18], light: 0.0 },
-  { el: -1,  zen: [0.11, 0.15, 0.30],  hor: [0.78, 0.46, 0.32], sun: [1.0, 0.55, 0.30], fog: [0.58, 0.42, 0.36], light: 0.12 },
-  { el: 4,   zen: [0.18, 0.30, 0.52],  hor: [0.86, 0.66, 0.46], sun: [1.0, 0.76, 0.50], fog: [0.76, 0.64, 0.52], light: 0.55 },
-  { el: 8,   zen: [0.20, 0.34, 0.58],  hor: [0.87, 0.71, 0.54], sun: [1.0, 0.83, 0.58], fog: [0.78, 0.69, 0.57], light: 0.82 },
-  { el: 12,  zen: [0.18, 0.35, 0.64],  hor: [0.72, 0.80, 0.87], sun: [1.0, 0.93, 0.80], fog: [0.72, 0.78, 0.83], light: 1.0 },
-  { el: 45,  zen: [0.14, 0.31, 0.63],  hor: [0.69, 0.79, 0.88], sun: [1.0, 0.97, 0.90], fog: [0.70, 0.78, 0.84], light: 1.2 },
+  { el: -6,  zen: [0.03, 0.05, 0.12],  hor: [0.13, 0.11, 0.19], sun: [0.92, 0.58, 0.40], fog: [0.12, 0.11, 0.18], light: 0.0 },
+  { el: -1,  zen: [0.11, 0.15, 0.30],  hor: [0.76, 0.50, 0.38], sun: [1.0, 0.58, 0.34], fog: [0.60, 0.46, 0.40], light: 0.12 },
+  { el: 4,   zen: [0.18, 0.30, 0.52],  hor: [0.84, 0.70, 0.54], sun: [1.0, 0.78, 0.54], fog: [0.76, 0.67, 0.56], light: 0.55 },
+  { el: 8,   zen: [0.15, 0.29, 0.56],  hor: [0.82, 0.75, 0.66], sun: [1.0, 0.86, 0.66], fog: [0.72, 0.71, 0.66], light: 0.82 },
+  { el: 12,  zen: [0.12, 0.27, 0.58],  hor: [0.62, 0.73, 0.86], sun: [1.0, 0.955, 0.88], fog: [0.60, 0.71, 0.84], light: 1.0 },
+  { el: 45,  zen: [0.085, 0.23, 0.56], hor: [0.60, 0.74, 0.89], sun: [1.0, 0.975, 0.93], fog: [0.60, 0.72, 0.86], light: 1.12 },
 ];
 
 export function skyPalette(elDeg) {
@@ -229,7 +256,11 @@ export class Sky {
       uSunColor: { value: new THREE.Color() }, uSunDir: { value: new THREE.Vector3(0, 1, 0) },
       uMoonDir: { value: new THREE.Vector3(0, -1, 0) }, uNight: { value: 0 }, uSunEl: { value: 0 },
       uCamPos: { value: new THREE.Vector3(0, 400, 0) }, uCloudCov: { value: 0.42 }, uCloudOn: { value: 0 }, uCloudT: { value: 0 }, uRefl: { value: 0 },
-      uCloudTex: { value: this.cloudTex }, uCloudSteps: { value: 12 },
+      uCloudTex: { value: this.cloudTex }, uCloudSteps: { value: 34 },
+      uLocalUp: { value: new THREE.Vector3(0, 1, 0) },
+      uEast: { value: new THREE.Vector3(1, 0, 0) },
+      uNorth: { value: new THREE.Vector3(0, 0, 1) },
+      uPlanetR: { value: 0 },
     };
     const mat = new THREE.ShaderMaterial({
       vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, uniforms: this.uniforms,
@@ -244,10 +275,10 @@ export class Sky {
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(4096, 4096);
     const sc = this.sunLight.shadow.camera;
-    sc.left = -2200; sc.right = 2200; sc.top = 2200; sc.bottom = -2200;
-    sc.near = 5500; sc.far = 10500;
-    this.sunLight.shadow.bias = -0.0006;
-    this.sunLight.shadow.normalBias = 2.2;
+    sc.left = -1350; sc.right = 1350; sc.top = 1350; sc.bottom = -1350;
+    sc.near = 4200; sc.far = 11800;
+    this.sunLight.shadow.bias = -0.00028;
+    this.sunLight.shadow.normalBias = 0.55;
     this.hemi = new THREE.HemisphereLight(0x88aacc, 0x445533, 0.6);
     this.moonLight = new THREE.DirectionalLight(0x8899bb, 0);
     scene.add(this.sunLight, this.sunLight.target, this.hemi, this.moonLight, this.moonLight.target);
@@ -256,7 +287,7 @@ export class Sky {
     this.palette = null;
   }
 
-  update(sunDir, elDeg, camPos, focus, scDef, cloudCov, cloudT) {
+  update(sunDir, elDeg, camPos, focus, scDef, cloudCov, cloudT, localUp = null, planetR = 0) {
     const p = skyPalette(elDeg);
     this.palette = p;
     const day = 1 - smoothstep(2, -8, elDeg);
@@ -271,7 +302,28 @@ export class Sky {
     u.uZenith.value.setRGB(...zen, THREE.SRGBColorSpace); u.uHorizon.value.setRGB(...hor, THREE.SRGBColorSpace);
     u.uSunColor.value.setRGB(...sun, THREE.SRGBColorSpace);
     u.uSunDir.value.set(...sunDir).normalize();
-    u.uMoonDir.value.set(-sunDir[0], Math.max(0.25, -sunDir[1] * 0.8 + 0.3), -sunDir[2]).normalize();
+    const lu = localUp || _flatUp;
+    u.uLocalUp.value.copy(lu).normalize();
+    u.uPlanetR.value = localUp ? planetR : 0;
+    // 东 / 北切向量 (与局部天顶正交)
+    _tmpE.set(0, 1, 0).cross(u.uLocalUp.value);
+    if (_tmpE.lengthSq() < 1e-8) _tmpE.set(1, 0, 0); else _tmpE.normalize();
+    _tmpN.crossVectors(u.uLocalUp.value, _tmpE).normalize();
+    if (localUp) {
+      // tangentBasis 约定: east = N × D (N = 北极切向, D = 径向) → uEast 取 N×D, uNorth 取北极切向
+      _tmpN.set(0, 1, 0).addScaledVector(u.uLocalUp.value, -u.uLocalUp.value.y);
+      if (_tmpN.lengthSq() < 1e-8) _tmpN.set(0, 0, -1); else _tmpN.normalize();
+      _tmpE.crossVectors(_tmpN, u.uLocalUp.value).normalize();
+    } else {
+      _tmpE.set(1, 0, 0); _tmpN.set(0, 0, 1);
+    }
+    u.uEast.value.copy(_tmpE); u.uNorth.value.copy(_tmpN);
+    _tmpM.makeBasis(_tmpE, u.uLocalUp.value, _tmpN2.copy(_tmpN).negate());
+    this.dome.quaternion.setFromRotationMatrix(_tmpM);
+    // 月亮方向: 与太阳相对并偏向当地天顶
+    const sdLocalY = u.uSunDir.value.dot(u.uLocalUp.value);
+    u.uMoonDir.value.copy(u.uLocalUp.value).multiplyScalar(Math.max(0.25, -sdLocalY * 0.8 + 0.3))
+      .addScaledVector(u.uSunDir.value, -1).normalize();
     this.night = smoothstep(2, -8, elDeg);
     u.uNight.value = this.night; u.uSunEl.value = elDeg;
     u.uCamPos.value.copy(camPos);
@@ -287,12 +339,22 @@ export class Sky {
     const lb = scDef?.lightBoost ?? 1;
     this.sunLight.intensity = p.light * 2.0 * lerp(1, graze, warm) * lb;
     this.sunLight.castShadow = elDeg > 0.5;
-    // 低角度阳光深度斜率大, 按掠射程度加大偏移以消除阴影痤疮
-    const biasK = Math.min(graze, 3);
-    this.sunLight.shadow.normalBias = 2.2 * biasK;
-    this.sunLight.shadow.bias = -0.0006 * biasK;
+    // 阴影视锥随相机高度自适应: 贴地近景半宽 ~1500m (极清贴根), 中景俯瞰扩展至 10km (树冠仍有投影不漂浮)
+    const camAltSh = Math.max(0, Math.hypot(camPos.x, camPos.y, camPos.z) - (planetR || 160000));
+    const halfSh = Math.min(4800, Math.max(950, 950 + Math.max(0, camAltSh - 120) * 1.55));
+    const scCam = this.sunLight.shadow.camera;
+    if (!this._lastHalfSh || Math.abs(halfSh - this._lastHalfSh) > this._lastHalfSh * 0.02) {
+      scCam.left = -halfSh; scCam.right = halfSh; scCam.top = halfSh; scCam.bottom = -halfSh;
+      scCam.near = 1200; scCam.far = 16500 + halfSh * 1.8;
+      scCam.updateProjectionMatrix();
+      this._lastHalfSh = halfSh;
+    }
+    const biasK = Math.min(Math.max(graze * 0.58, 1), 2.2);
+    this.sunLight.shadow.normalBias = (0.18 + Math.max(0, halfSh - 1200) * 0.00006) * biasK;
+    this.sunLight.shadow.bias = -0.00005 * biasK * Math.max(1, halfSh / 3000);
     const fp = focus || camPos;
-    this.sunLight.position.set(fp.x + sunDir[0] * 8000, fp.y + sunDir[1] * 8000, fp.z + sunDir[2] * 8000);
+    const sunDist = 8000 + halfSh * 0.45;
+    this.sunLight.position.set(fp.x + sunDir[0] * sunDist, fp.y + sunDir[1] * sunDist, fp.z + sunDir[2] * sunDist);
     this.sunLight.target.position.copy(fp);
     // 阴影 texel 对齐: 消除随相机移动产生的全屏阴影抖动
     if (this.sunLight.castShadow) {
@@ -311,15 +373,15 @@ export class Sky {
     }
 
     this.moonLight.intensity = this.night * 0.55;
-    this.moonLight.position.set(camPos.x - sunDir[0] * 6000, camPos.y + 5000, camPos.z - sunDir[2] * 6000);
+    this.moonLight.position.copy(camPos).addScaledVector(u.uMoonDir.value, 6000).addScaledVector(u.uLocalUp.value, 5000);
     this.moonLight.target.position.copy(camPos);
 
     // desaturated sky ambient: saturated blue here turns every shadow navy
     const zl = p.zen[0] * 0.2126 + p.zen[1] * 0.7152 + p.zen[2] * 0.0722;
     const hz = c => lerp(c, zl, 0.6) + 0.3;
     this.hemi.color.setRGB(lerp(0.06, hz(p.zen[0]), 1 - this.night), lerp(0.08, hz(p.zen[1]), 1 - this.night), lerp(0.14, hz(p.zen[2]), 1 - this.night), THREE.SRGBColorSpace);
-    this.hemi.groundColor.setRGB(lerp(0.02, 0.2, 1 - this.night), lerp(0.025, 0.2, 1 - this.night), lerp(0.04, 0.16, 1 - this.night), THREE.SRGBColorSpace);
-    this.hemi.intensity = (lerp(0.34, 0.92, 1 - this.night) + warm * 0.45) * (scDef?.hemiBoost ?? lb);
+    this.hemi.groundColor.setRGB(lerp(0.03, 0.30, 1 - this.night), lerp(0.03, 0.29, 1 - this.night), lerp(0.05, 0.24, 1 - this.night), THREE.SRGBColorSpace);
+    this.hemi.intensity = (lerp(0.36, 0.96, 1 - this.night) + warm * 0.38) * (scDef?.hemiBoost ?? lb);
 
     const fogTint = scDef?.fogTint || p.fog;
     const fogC = [
@@ -329,12 +391,20 @@ export class Sky {
     ];
     this.scene.fog.color.setRGB(...fogC, THREE.SRGBColorSpace);
     const fogFar = scDef?.fogFar || 30000;
-    this.scene.fog.near = (scDef?.fogNear != null ? lerp(scDef.fogNear + 1200, scDef.fogNear, day) : lerp(4200, 3000, day)) * 1.8;
-    this.scene.fog.far = lerp(42000, fogFar, day);
+    if (localUp && planetR > 0) {
+      // 微缩星球按地平线距离标定大气透视: 近景通透、远方地平线轻微蓝霭
+      const camAlt = Math.max(20, camPos.length() - planetR);
+      const horizon = Math.sqrt(2 * planetR * camAlt);
+      this.scene.fog.near = Math.max(4800, horizon * 0.58) * lerp(0.55, 1.0, day);
+      this.scene.fog.far = Math.max(30000, horizon * 1.92) * lerp(0.45, 1.0, day);
+    } else {
+      this.scene.fog.near = (scDef?.fogNear != null ? lerp(scDef.fogNear + 1200, scDef.fogNear, day) : lerp(4200, 3000, day)) * 1.8;
+      this.scene.fog.far = lerp(42000, fogFar, day);
+    }
     return p;
   }
 
   setCloudSteps(q) {
-    this.uniforms.uCloudSteps.value = q === 'low' ? 5 : q === 'medium' ? 8 : 12;
+    this.uniforms.uCloudSteps.value = q === 'low' ? 6 : q === 'medium' ? 10 : 14;
   }
 }

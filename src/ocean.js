@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { clamp, lerp, smoothstep, pNoise2, pFbm2, pRidged2, wrapDelta, wrapI, hash2 } from './noise.js';
 
 /* ============================================================
@@ -119,7 +120,7 @@ export function genOceanCell(sc, cx, cz, X0, Z0, h0, out) {
   const g = Math.hypot(gx, gz);
 
   // 椰林: 沿海岸与低地带状分布
-  if (ch > 2.0 && ch < 32 && g < 0.3) {
+  if (!sc.skipTrees && ch > 2.0 && ch < 32 && g < 0.3) {
     const ns = pNoise2(cxm, czm, seed + 141, 0.004) * 0.6 + pNoise2(cxm, czm, seed + 142, 0.011) * 0.4;
     const ff = smoothstep(0.26, 0.46, ns);
     if (ff > 0.02) {
@@ -138,7 +139,7 @@ export function genOceanCell(sc, cx, cz, X0, Z0, h0, out) {
   }
 
   // 岛内丛林阔叶林
-  if (ch > 9 && ch < 420 && g < 0.62) {
+  if (!sc.skipTrees && ch > 9 && ch < 420 && g < 0.62) {
     const ns = pNoise2(cxm, czm, seed + 151, 0.0028) * 0.6 + pNoise2(cxm, czm, seed + 152, 0.0075) * 0.4;
     const ff = smoothstep(0.28, 0.46, ns) * (1 - smoothstep(0.55, 0.78, g));
     if (ff > 0.02) {

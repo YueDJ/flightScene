@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, wrapI, hash2, WORLD_P } from './noise.js';
 import { scenicX } from './scenic.js';
 
@@ -66,14 +67,16 @@ export function plainsColor(x, z, h, slope, seed, out) {
     const tone = 0.90 + hash2(cx * 3 + sub, cz * 5, seed + 741) * 0.18;
     // 田内条播明暗带 (与片元级垄纹呼应)
     const rowDir = hash2(cx, cz, seed + 733) > 0.5 ? 0 : 1;
-    const strip = (Math.floor((rowDir ? z : x) / 16) & 1) ? 1.035 : 0.965;
-    r = c[0] * strip * tone + patch * 0.045 + fine * 0.018;
-    gC = c[1] * strip * tone + patch * 0.045 + fine * 0.018;
-    b = c[2] * strip * tone + patch * 0.028 + fine * 0.012;
+    const strip = (Math.floor((rowDir ? z : x) / 16) & 1) ? 1.016 : 0.984;
+    // 向柔和草甸基调收敛色板, 避免太空俯瞰与近地呈现奶油/深棕强棋盘反差
+    const br = lerp(c[0], 0.50, 0.30), bgC = lerp(c[1], 0.58, 0.30), bb = lerp(c[2], 0.28, 0.30);
+    r = br * strip * tone + patch * 0.038 + fine * 0.014;
+    gC = bgC * strip * tone + patch * 0.038 + fine * 0.014;
+    b = bb * strip * tone + patch * 0.022 + fine * 0.010;
     // 田埂草带 (粗粒度, 细部由片元着色器绘制)
     const fx = Math.abs(fx0 - 0.5), fz = Math.abs(fz0 - 0.5);
     const edge = smoothstep(0.482, 0.5, Math.max(fx, fz));
-    r = lerp(r, 0.32, edge * 0.78); gC = lerp(gC, 0.42, edge * 0.78); b = lerp(b, 0.20, edge * 0.78);
+    r = lerp(r, 0.40, edge * 0.42); gC = lerp(gC, 0.50, edge * 0.42); b = lerp(b, 0.24, edge * 0.42);
     // 河岸湿润草地
     const p = riverCore(z, seed);
     const rd = Math.abs(wrapDelta(x - p.rx));
@@ -155,11 +158,10 @@ export function genPlainsCell(sc, cx, cz, X0, Z0, h0, out) {
       out.broadleaf.push({ x: tx, y: gh - 0.25, z: tz, sx: w, sy: hgt / 2, sz: w, ry: r2 * 6.28, c: pick(TREE_TINTS, r * 9) });
     }
   };
-  edgeLine(true, X0, 0);
-  edgeLine(false, 0, Z0);
+  if (!sc.skipTrees) { edgeLine(true, X0, 0); edgeLine(false, 0, Z0); }
 
   // 田间小树丛
-  if (hash2(cx, cz, seed + 311) > 0.82) {
+  if (!sc.skipTrees && hash2(cx, cz, seed + 311) > 0.82) {
     const bx = X0 + 60 + hash2(cx, cz, seed + 313) * (CELL - 120);
     const bz = Z0 + 60 + hash2(cx, cz, seed + 317) * (CELL - 120);
     for (let i = 0; i < 4; i++) {

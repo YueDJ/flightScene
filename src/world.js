@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import * as THREE from 'three';
 import { clamp, hash2, smoothstep, pNoise2, wrapDelta, wrapI, WORLD_P } from './noise.js';
 import { terrainHeight, terrainColor, WATER_Y, roadXAt, airportInfo, inAirportBox } from './scenes.js';
@@ -18,10 +19,10 @@ const FLAG_LOD = {
   medium: [[3000, 96], [6500, 48], [12000, 24], [1e9, 16]],
   low: [[2600, 64], [5600, 32], [1e9, 16]],
 };
-const SKIRT_D = { 128: 130, 96: 160, 64: 220, 48: 280, 32: 400, 24: 480, 16: 540 };
+export const SKIRT_D = { 128: 130, 96: 160, 64: 220, 48: 280, 32: 400, 24: 480, 16: 540, 12: 680 };
 const tileIdxCache = {};
 /* 旗舰瓦片索引: 主网格 + 四边竖直裙边 (相邻瓦片不同 LOD 时遮住接缝) */
-function tileIndexFlag(segs) {
+export function tileIndexFlag(segs) {
   const key = 'f' + segs;
   if (tileIdxCache[key]) return tileIdxCache[key];
   const n = segs + 1, vc = n * n;
@@ -46,7 +47,7 @@ function tileIndexFlag(segs) {
 }
 
 /* 岩石细节贴图: R 颗粒 / G 层理 / B 裂隙 (可平铺) */
-function rockTexture() {
+export function rockTexture() {
   const s = 256;
   const data = new Uint8Array(s * s * 4);
   const tile = (x, y, fx, fy, sd) => {
@@ -87,7 +88,7 @@ function rockTexture() {
 
 /* ---------- 贴图 ---------- */
 /* 可平铺地表噪声贴图: R 细颗粒 / G 中斑块 / B 粗色块 (各 3 个倍频) */
-function detailTexture() {
+export function detailTexture() {
   const s = 256;
   const data = new Uint8Array(s * s * 4);
   const tile = (x, y, baseF, sd) => {
@@ -123,7 +124,7 @@ function detailTexture() {
 }
 
 /* ---------- 植被几何 (共享; 面数很低但轮廓/法线更自然) ---------- */
-function canopyGeometry() {
+export function canopyGeometry() {
   // 三球团簇树冠: 60 个三角面, 法线按"团内球面 + 整冠中心"混合 → 低模也有圆润体积明暗
   const blobs = [
     [0.00, 0.06, 0.00, 0.74],
@@ -172,7 +173,7 @@ function tierCones(tiers) {
   geo.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
   return geo;
 }
-function coniferGeometry() {
+export function coniferGeometry() {
   // 三层塔形针叶树: 共 21 个三角面, 轮廓像云杉/冷杉
   return tierCones([
     { r: 0.52, h: 0.52, y: -0.24 },
@@ -180,14 +181,14 @@ function coniferGeometry() {
     { r: 0.28, h: 0.42, y: 0.32 },
   ]);
 }
-function snowcapGeometry() {
+export function snowcapGeometry() {
   return tierCones([
     { r: 0.34, h: 0.58, y: -0.22 },
     { r: 0.27, h: 0.46, y: 0.13 },
   ]);
 }
 
-function flakeTexture() {
+export function flakeTexture() {
   const s = 32;
   const c = document.createElement('canvas'); c.width = s; c.height = s;
   const g = c.getContext('2d');
@@ -201,7 +202,7 @@ function flakeTexture() {
 }
 
 /* ---------- 水面 (含浅滩/浪线/冰面) ---------- */
-const WATER_VERT = `
+export const WATER_VERT = `
 varying vec3 vWorld; varying vec3 vView;
 #include <fog_pars_vertex>
 void main(){
@@ -215,7 +216,7 @@ void main(){
 /* 旗舰场景水面: 风场驱动的多波段各向异性波纹 (涌浪/中浪/碎浪/毛细波, 阵风斑块 + 域扭曲 + 距离 LOD),
    倒影按扰动反射方向与平静反射方向的屏幕投影差做角偏移 (与视角/距离物理一致), 菲涅尔混合深浅水色,
    太阳波光与波峰散射, 平面倒影 RT + 远处柔化; 岸线保持宽过渡无高频浪花, 水线稳定不闪烁 */
-const WATER_HI_FRAG = `
+export const WATER_HI_FRAG = `
 varying vec3 vWorld; varying vec3 vView;
 uniform float uTime; uniform vec3 uSunDir; uniform vec3 uSunColor; uniform vec3 uSky; uniform vec3 uZenith;
 uniform float uWaveAmp; uniform float uWaveFreq; uniform float uSlopeMax; uniform float uFoam; uniform float uShallowK; uniform float uGlint;
@@ -425,7 +426,7 @@ void main(){
 }`;
 
 /* ---------- 实例类别定义 ---------- */
-const CATS = {
+export const CATS = {
   roadH:    { cap: 2400,  shadow: 'receive' },
   roadV:    { cap: 4200,  shadow: 'receive' },
   house:    { cap: 26000, shadow: 'both' },

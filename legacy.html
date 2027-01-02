@@ -1,0 +1,384 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>尾风 TAILWIND · 云澜星 AURELIA</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2311151b'/%3E%3Cpath d='M16 4l4.2 11.5 7.3 3.1v3l-7.4-1.1-.9 4.5H23v2h-6v-2h2.8l-.9-4.5-7.4 1.1v-3l7.3-3.1z' fill='%23e2b278'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js" } }
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+
+<div id="boot">
+  <div class="boot-logo">尾风 <span>TAILWIND</span></div>
+  <div class="boot-bar"><i></i></div>
+  <div class="boot-note">正在生成程序化世界…</div>
+</div>
+
+<!-- ======= 飞行顶栏 ======= -->
+<header id="topbar" class="hidden">
+  <div class="brand">尾风 <span>TAILWIND</span></div>
+  <div class="top-scene">
+    <b id="topScene">云澜星</b>
+    <span id="topZone">巡航中</span>
+  </div>
+  <div class="top-clock"><span id="topTimeIcon">☀</span><b id="topTime">10:30</b></div>
+  <div class="top-actions">
+    <button id="btnMap" class="icon-btn" title="航图与轨迹 (N)"><span>◈</span><em>航图</em></button>
+    <button id="btnSound" class="icon-btn" title="声音开关 (M)"><span id="soundIcon">🔊</span><em id="soundLabel">声音开</em></button>
+    <button id="btnPause" class="icon-btn" title="暂停 / 继续 (空格)"><span id="pauseIcon">⏸</span><em id="pauseLabel">暂停</em></button>
+    <button id="btnZen" class="icon-btn" title="纯净模式 (H)"><span>◱</span><em id="zenLabel">纯净</em></button>
+    <button id="btnFull" class="icon-btn" title="全屏 (F)"><span>⛶</span><em id="fullLabel">全屏</em></button>
+    <button id="btnShot" class="icon-btn" title="保存当前画面"><span>📷</span><em>截图</em></button>
+    <button id="btnReplan" class="icon-btn accent" title="返回星球选择起飞地点"><span>✈</span><em>星球选点</em></button>
+  </div>
+</header>
+
+<!-- ======= 常驻飞行控制台 ======= -->
+<aside id="controls" class="hidden">
+  <div class="panel-head"><span class="dot"></span>飞行控制台</div>
+  <div class="panel-scroll">
+
+    <section class="ctl">
+      <label>巡航高度 <output id="altOut">560 m</output></label>
+      <input type="range" id="altSlider" min="260" max="12000" step="20" value="560">
+    </section>
+
+    <section class="ctl">
+      <label>云量 <output id="cloudOut">42%</output></label>
+      <input type="range" id="cloudSlider" min="0" max="100" step="1" value="42">
+    </section>
+
+    <section class="ctl">
+      <label>气流扰动 <output id="turbOut">22%</output></label>
+      <input type="range" id="turbSlider" min="0" max="100" step="1" value="22">
+    </section>
+
+    <section class="ctl">
+      <label>镜头俯仰 <output id="pitchOut">11°</output></label>
+      <input type="range" id="pitchSlider" min="5" max="30" step="1" value="11">
+    </section>
+
+    <section class="ctl">
+      <label>视场角 <output id="fovOut">60°</output></label>
+      <input type="range" id="fovSlider" min="50" max="85" step="1" value="60">
+    </section>
+
+    <section class="ctl">
+      <label>音量 <output id="volOut">70%</output></label>
+      <input type="range" id="volSlider" min="0" max="100" step="1" value="70">
+    </section>
+
+    <section class="ctl">
+      <label>昼夜流速</label>
+      <div class="chips" id="dayChips">
+        <button data-day="1">1×</button>
+        <button data-day="10" class="on">10×</button>
+        <button data-day="30">30×</button>
+        <button data-day="120">120×</button>
+      </div>
+      <p class="note" id="dayNote">10× · 1 秒 ≈ 10 秒昼夜</p>
+    </section>
+
+    <section class="ctl">
+      <label>太阳时 <output id="hourOut">10:30</output></label>
+      <input type="range" id="hourSlider" min="0" max="24" step="0.05" value="10.5">
+      <p class="note">拖动即时改变昼夜与光照</p>
+    </section>
+
+    <section class="ctl">
+      <label>飞往其它机场</label>
+      <select id="sceneSelect"></select>
+    </section>
+
+    <section class="ctl">
+      <label>画质</label>
+      <select id="qualitySelect">
+        <option value="low">流畅 · 低</option>
+        <option value="medium">均衡 · 中</option>
+        <option value="high" selected>精细 · 高</option>
+      </select>
+    </section>
+
+    <section class="ctl row">
+      <label class="switch"><input type="checkbox" id="hudToggle" checked><i></i>飞行仪表</label>
+      <button id="btnReset" class="mini-btn">重置参数</button>
+    </section>
+
+    <p class="panel-foot">云澜星 AURELIA · 原创微缩星球<br>半径 160 km · 7 大生态圈无缝相连</p>
+  </div>
+</aside>
+
+<!-- ======= HUD ======= -->
+<div id="hud" class="hidden">
+  <div class="hud-top">
+    <div class="hud-route">
+      <b id="hudScene">晨曦湾</b>
+      <span id="hudSceneEn">SUNSHINE CITY</span>
+    </div>
+    <span id="phaseBadge" class="phase-badge">巡航</span>
+    <div class="hud-pct"><b id="hudProgress">0.0%</b><span id="hudEta">剩余 30 分</span></div>
+  </div>
+  <div class="ribbon-wrap">
+    <div id="ribbon" class="ribbon"><div id="ribbonFill"></div><div id="ribbonPlane">✈</div></div>
+    <div id="ribbonTicks"></div>
+  </div>
+  <div class="hud-stats">
+    <div><span>高度</span><b id="hudAlt">560 m</b></div>
+    <div><span>地速</span><b id="hudSpeed">144 km/h</b></div>
+    <div><span>航程</span><b id="hudDist">0 km</b></div>
+    <div><span>剩余</span><b id="hudRemain">110 km</b></div>
+    <div><span>时刻</span><b id="hudClock">☀ 10:30</b></div>
+    <div><span>时长</span><b id="hudElapsed">0 分</b></div>
+  </div>
+  <div id="hudPos" class="hud-pos">河面上空</div>
+</div>
+
+<div id="keys" class="hidden">
+  <b>A/D</b> 滚转 · <b>W/S</b> 俯仰 · <b>Shift/Q</b> 油门 · <b>拖拽</b> 驾驶杆 · <b>空格</b> 暂停 · <b>N</b> 航图 · <b>M</b> 静音 · <b>H</b> 纯净 · <b>F</b> 全屏
+</div>
+
+<!-- ======= 实时微缩航图 ======= -->
+<aside id="minimap" class="hidden">
+  <div class="mm-head">
+    <span class="mm-title"><i class="mm-dot"></i>微缩航图</span>
+    <div class="mm-tools">
+      <button id="mmNorthBtn" title="切换 北向上 / 航向向上">航↑</button>
+      <button id="mmViewBtn" title="切换 局部跟随 / 全域周期图">跟随</button>
+      <button id="mmExpandBtn" title="打开战术大地图 (N)">⤢</button>
+    </div>
+  </div>
+  <div class="mm-canvas-wrap">
+    <canvas id="mmCanvas" width="480" height="480"></canvas>
+    <div class="mm-hint">N · 大地图</div>
+  </div>
+  <div class="mm-foot">
+    <div class="mm-meta"><span id="mmLap">云澜星 · 经纬航图</span></div>
+    <div class="mm-prog">
+      <div class="mm-prog-track"><i id="mmProgFill"></i></div>
+      <span id="mmProgText">星球解锁 0.0 / 30 km</span>
+    </div>
+  </div>
+</aside>
+
+<!-- ======= 战术大地图弹窗 ======= -->
+<div id="mapModal" class="map-modal hidden">
+  <div class="map-dialog">
+    <div class="map-dialog-head">
+      <div class="map-dialog-title"><span class="map-code-tag">TACTICAL CHART</span><h2>航图与飞行轨迹</h2></div>
+      <div class="map-head-ctrl">
+        <div class="seg-group">
+          <button data-mview="local" class="on">局部跟随</button>
+          <button data-mview="world">全域周期图</button>
+        </div>
+        <div class="seg-group">
+          <button data-mori="north">北向上</button>
+          <button data-mori="heading" class="on">航向向上</button>
+        </div>
+        <button id="mapCloseBtn" class="close-btn" title="关闭 (Esc)">✕</button>
+      </div>
+    </div>
+    <div class="map-dialog-body">
+      <div class="map-stage">
+        <canvas id="mmModalCanvas"></canvas>
+        <div class="map-stage-foot"><span id="mapCoord">X 0.00 km · Z 0.00 km</span><span>N 或 Esc 返回飞行</span></div>
+      </div>
+      <aside class="map-side">
+        <section class="map-box">
+          <div class="map-box-title">当前航程</div>
+          <div class="map-kv"><span>累计航程</span><b id="mapDist">0 km</b></div>
+          <div class="map-kv"><span>飞行时长</span><b id="mapTime">0s</b></div>
+          <div class="map-kv"><span>当前经纬</span><b id="mapLaps">0°N · 0°E</b></div>
+          <div class="map-kv"><span>起降机场</span><b id="mapAirport">—</b></div>
+        </section>
+        <section class="map-box">
+          <div class="map-box-title">图例</div>
+          <ul class="map-legend">
+            <li><i style="background:linear-gradient(90deg,#8fc3e0,#f5a95c)"></i>飞行航迹（青 = 起点 → 琥珀 = 当前）</li>
+            <li><i style="background:#93b9d1"></i>起点 A · ▲ 山峰高程</li>
+            <li><i class="lg-rwy"></i>机场跑道与四字代码</li>
+            <li><i style="background:#e8c68a"></i>星球地貌 · 机场与航迹</li>
+          </ul>
+        </section>
+        <section class="map-box">
+          <div class="map-box-title">星球轨迹解锁</div>
+          <div class="mm-prog-track big"><i id="mapUnlockFill"></i></div>
+          <p class="map-note" id="mapUnlockText">累计 0 km / 30 km</p>
+          <p class="map-note dim">世界为 49.152 km 边长的二维环面；绕满一圈会回到原处，航程仍持续累计。</p>
+        </section>
+        <div class="map-actions">
+          <button id="mapFinishBtn" class="takeoff small wide-btn">结束飞行并生成航报</button>
+          <button id="mapExportBtn" class="mini-btn">导出高清航图 PNG</button>
+          <button id="mapDoneCloseBtn" class="mini-btn">返回飞行 (N / Esc)</button>
+        </div>
+      </aside>
+    </div>
+  </div>
+</div>
+
+<!-- ======= 飞行前: Google Earth 风格星球选点 ======= -->
+<div id="preflight">
+  <!-- 3D 投影机场与大陆标注层 -->
+  <div id="geoLabels" class="geo-labels"></div>
+
+  <div class="pf-brand pf-glass-brand">
+    <div class="pf-logo">尾风 <span>TAILWIND</span></div>
+    <div class="planet-badge"><i></i>云澜星 · AURELIA <span>原创微缩星球</span></div>
+  </div>
+
+  <div class="pf-left glass-panel">
+    <div class="pf-scenes-head"><span class="dot"></span>选择起飞地点 <em id="pfLive"></em></div>
+    <p class="site-list-hint">10 座机场分布于 4 块大陆与群岛链 · 点击机场飞往其上空</p>
+    <div id="sceneGrid" class="scene-grid site-list"></div>
+  </div>
+
+  <div class="pf-right">
+    <div class="plan-panel glass-panel">
+      <div class="panel-head"><span class="dot green"></span>飞行计划 <span class="plan-code" id="pfSiteCode">ZALP</span></div>
+
+      <div class="pf-site-hero">
+        <div class="pf-site-badges"><span id="pfSiteBiome" class="biome-pill">雪峰峡谷</span><span id="pfSiteCoord" class="site-coord">—</span></div>
+        <p id="pfSiteDesc" class="site-desc">—</p>
+      </div>
+
+      <section class="ctl">
+        <label>飞行时长</label>
+        <div class="chips" id="durChips">
+          <button data-dur="900">15 分</button>
+          <button data-dur="1800" class="on">30 分</button>
+          <button data-dur="3600">1 小时</button>
+          <button data-dur="7200">2 小时</button>
+          <button data-dur="0">不限</button>
+        </div>
+      </section>
+
+      <section class="ctl">
+        <label>当地起飞时刻</label>
+        <div class="chips" id="hourPresets">
+          <button data-hour="6.5">清晨</button>
+          <button data-hour="12">正午</button>
+          <button data-hour="17.8">黄昏</button>
+          <button data-hour="22">夜晚</button>
+        </div>
+        <input type="range" id="pfHourSlider" min="0" max="24" step="0.05" value="10.5">
+        <p class="note" id="pfHourNote">当地太阳时 10:30</p>
+      </section>
+
+      <section class="ctl">
+        <label>昼夜流速</label>
+        <div class="chips" id="pfDayChips">
+          <button data-day="1">1×</button>
+          <button data-day="10" class="on">10×</button>
+          <button data-day="30">30×</button>
+          <button data-day="120">120×</button>
+        </div>
+      </section>
+
+      <section class="ctl">
+        <label>飞机涂装</label>
+        <div id="liverySwatches" class="swatches"></div>
+      </section>
+
+      <div class="plan-summary">
+        <div><span>起飞地点</span><b id="sumScene">—</b></div>
+        <div><span>时长</span><b id="sumDur">30 分</b></div>
+        <div><span>预计航程</span><b id="sumDist">153 km</b></div>
+        <div><span>当地起飞</span><b id="sumHour">10:30</b></div>
+      </div>
+
+      <button id="btnTakeoff" class="takeoff"><span>✈</span>从此处起飞</button>
+      <div class="pf-btn-row">
+        <button id="btnGoSite" class="mini-btn">俯瞰机场</button>
+        <button id="btnSeed" class="mini-btn" title="以新随机种子重新生成整颗星球">🎲 新星球</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 星球右侧悬浮工具条 -->
+  <div class="geo-toolbar">
+    <button id="btnZoomIn" title="拉近星球">+</button>
+    <button id="btnZoomOut" title="拉远星球">−</button>
+    <button id="btnGlobalView" title="全球视角 · 显示整颗星球">◎</button>
+    <button id="btnCompass" class="geo-compass" title="指北针 · 点击复位"><span id="geoCompassN">N</span></button>
+  </div>
+
+  <!-- 底部星球统计与坐标比例尺 -->
+  <div id="planetStats" class="planet-stats glass-strip"></div>
+  <div class="geo-coords glass-strip">
+    <div id="pfHoverInfo" class="geo-hover">拖拽旋转星球 · 滚轮缩放 · 双击地表飞往该处</div>
+    <div class="geo-coord-row"><span id="pfCamCoord">—</span><span class="sep">·</span><span>视点高度 <b id="pfCamAlt">—</b></span></div>
+    <div class="geo-scale-row"><i id="pfScaleBar"></i><span id="pfScaleText">50 km</span></div>
+  </div>
+</div>
+
+<!-- ======= 抵达航报 ======= -->
+<div id="arrival" class="hidden">
+  <div class="arrival-card">
+    <div class="ar-stage-col">
+      <div class="ar-stage-bar">
+        <div class="seg-group">
+          <button data-arview="flat" class="on">▦ 平面航线</button>
+          <button data-arview="globe" id="arGlobeBtn">◉ 星球轨迹</button>
+        </div>
+        <div class="ar-stage-tools">
+          <button id="arReplayBtn" class="chip-btn" title="重新回放航线绘制">↻ 重播</button>
+          <button id="arExportBtn" class="chip-btn" title="导出航图 PNG">↓ 航图</button>
+        </div>
+      </div>
+      <div class="ar-viewport">
+        <canvas id="arMapCanvas" width="1200" height="1080"></canvas>
+        <canvas id="arGlobeCanvas" class="hidden"></canvas>
+        <div id="arLabels" class="ar-labels hidden">
+          <div id="arLblA" class="ar-pin-label a"><i></i><span>起点</span></div>
+          <div id="arLblB" class="ar-pin-label b"><i></i><span>终点</span></div>
+        </div>
+        <div class="ar-corner-tag">AURELIA PLANET · R = 160 KM</div>
+      </div>
+      <div class="ar-replay-wrap">
+        <div class="ar-replay-track"><i id="arReplayBar"></i></div>
+        <span id="arPhaseText">航线回放</span>
+      </div>
+    </div>
+
+    <div class="ar-info-col">
+      <div class="ar-badge">✓ 已抵达</div>
+      <h2 id="arTitle">飞行完成</h2>
+      <p id="arScene" class="ar-scene">晨曦湾 · SUNRISE BAY</p>
+
+      <div class="ar-route-box">
+        <div class="ar-route-row"><span class="route-tag from">起</span><div><small>从哪里起飞</small><b id="arRouteFrom">—</b></div></div>
+        <div class="ar-route-line"></div>
+        <div class="ar-route-row"><span class="route-tag to">终</span><div><small>飞到了哪里</small><b id="arRouteTo">—</b></div></div>
+        <p class="ar-net">起终点直线距离 <b id="arNetDist">0 km</b></p>
+      </div>
+
+      <div class="ar-stats">
+        <div><span>飞行时长</span><b id="arTime">30 分</b></div>
+        <div><span>航程</span><b id="arDist">110 km</b></div>
+        <div><span>平均地速</span><b id="arSpeed">144 km/h</b></div>
+        <div><span>抵达时刻</span><b id="arClock">11:00</b></div>
+      </div>
+      <div class="ar-substats">
+        <div><span>最高海拔</span><b id="arMaxAlt">0 m</b></div>
+        <div><span>跨越 ±180° 经线</span><b id="arSeams">0 次</b></div>
+      </div>
+      <p id="arGlobeHint" class="ar-globe-hint"></p>
+      <div class="ar-actions">
+        <button id="btnAgain" class="takeoff small"><span>↻</span>再飞一次</button>
+        <button id="btnContinue" class="mini-btn">继续巡航</button>
+        <button id="btnNewScene" class="mini-btn">星球选点</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div id="toast"></div>
+<button id="zenHint" class="hidden">◱ 纯净模式 · 点击或按 H 退出</button>
+
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

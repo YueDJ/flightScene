@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { clamp, lerp, smoothstep, pSin, pNoise1, pNoise2, pFbm2, pRidged2, wrapDelta, hash2 } from './noise.js';
 import { scenicX } from './scenic.js';
 
@@ -150,7 +151,7 @@ export function genHillsCell(sc, cx, cz, X0, Z0, h0, out) {
   const g = Math.hypot(gx, gz);
 
   // 树丛: 阔叶大乔木为主, 云杉/白桦点缀
-  if (ch > 4.5 && ch < 720) {
+  if (!sc.skipTrees && ch > 4.5 && ch < 720) {
     const ff = hillsGroveFactor(cxm, czm, ch, g, seed);
     if (ff > 0.02) {
       const n = Math.round(ff * 76 * (sc.lod ?? 1));

@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import * as THREE from 'three';
 
 const QUAD_VERT = `
@@ -7,8 +8,15 @@ void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
 const BRIGHT_FRAG = `
 uniform sampler2D tSrc; uniform float uThresh;
 varying vec2 vUv;
+vec3 cleanC(vec3 c){
+  // 免疫 NaN / Inf (NaN 的比较恒为 false): 绝不让单个坏像素经模糊扩散成黑色矩形块
+  if (!(c.r >= 0.0 && c.r < 65504.0)) c.r = 0.0;
+  if (!(c.g >= 0.0 && c.g < 65504.0)) c.g = 0.0;
+  if (!(c.b >= 0.0 && c.b < 65504.0)) c.b = 0.0;
+  return min(c, vec3(32.0));
+}
 void main(){
-  vec3 c = texture2D(tSrc, vUv).rgb;
+  vec3 c = cleanC(texture2D(tSrc, vUv).rgb);
   float l = max(max(c.r, c.g), c.b);
   gl_FragColor = vec4(c * smoothstep(uThresh, uThresh + 0.7, l), 1.0);
 }`;
@@ -16,11 +24,17 @@ void main(){
 const BLUR_FRAG = `
 uniform sampler2D tSrc; uniform vec2 uDir;
 varying vec2 vUv;
+vec3 cln(vec3 c){
+  if (!(c.r >= 0.0 && c.r < 65504.0)) c.r = 0.0;
+  if (!(c.g >= 0.0 && c.g < 65504.0)) c.g = 0.0;
+  if (!(c.b >= 0.0 && c.b < 65504.0)) c.b = 0.0;
+  return min(c, vec3(32.0));
+}
 void main(){
-  vec3 s = texture2D(tSrc, vUv).rgb * 0.227027;
-  s += (texture2D(tSrc, vUv + uDir*1.3846).rgb + texture2D(tSrc, vUv - uDir*1.3846).rgb) * 0.3162162;
-  s += (texture2D(tSrc, vUv + uDir*3.2308).rgb + texture2D(tSrc, vUv - uDir*3.2308).rgb) * 0.0702703;
-  gl_FragColor = vec4(s, 1.0);
+  vec3 s = cln(texture2D(tSrc, vUv).rgb) * 0.227027;
+  s += (cln(texture2D(tSrc, vUv + uDir*1.3846).rgb) + cln(texture2D(tSrc, vUv - uDir*1.3846).rgb)) * 0.3162162;
+  s += (cln(texture2D(tSrc, vUv + uDir*3.2308).rgb) + cln(texture2D(tSrc, vUv - uDir*3.2308).rgb)) * 0.0702703;
+  gl_FragColor = vec4(max(s, vec3(0.0)), 1.0);
 }`;
 
 const COMPOSITE_FRAG = `
@@ -32,13 +46,20 @@ vec3 aces(vec3 x){
   return clamp((x*(a*x+b))/(x*(c*x+d)+e), 0.0, 1.0);
 }
 vec3 srgb(vec3 c){
-  return mix(c*12.92, 1.055*pow(c, vec3(1.0/2.4)) - 0.055, step(vec3(0.0031308), c));
+  c = clamp(c, vec3(0.0), vec3(1.0));
+  return mix(c*12.92, 1.055*pow(max(c, vec3(0.0)), vec3(1.0/2.4)) - 0.055, step(vec3(0.0031308), c));
 }
 float grain(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
+vec3 clnC(vec3 c){
+  if (!(c.r >= 0.0 && c.r < 65504.0)) c.r = 0.0;
+  if (!(c.g >= 0.0 && c.g < 65504.0)) c.g = 0.0;
+  if (!(c.b >= 0.0 && c.b < 65504.0)) c.b = 0.0;
+  return max(c, vec3(0.0));
+}
 void main(){
-  vec3 c = texture2D(tScene, vUv).rgb;
-  c += texture2D(tBloomA, vUv).rgb * (uBloom * 0.5);
-  c += texture2D(tBloomB, vUv).rgb * (uBloom * 0.8);
+  vec3 c = clnC(texture2D(tScene, vUv).rgb);
+  c += clnC(texture2D(tBloomA, vUv).rgb) * (uBloom * 0.5);
+  c += clnC(texture2D(tBloomB, vUv).rgb) * (uBloom * 0.8);
   c *= uExposure;
   c = aces(c);
   // 电影感调色: 轻去饱和 + 暗部偏青/亮部偏暖, 宁静不刺眼

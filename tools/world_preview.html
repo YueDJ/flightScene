@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>山海界 · 世界预览 (M0)</title>
+<style>
+  html, body { margin: 0; background: #11151c; color: #cfd8e3; font-family: "Microsoft YaHei", "Segoe UI", sans-serif; }
+  #wrap { padding: 10px; }
+  canvas { display: block; width: 100%; height: auto; border-radius: 6px; box-shadow: 0 4px 24px rgba(0,0,0,.5); }
+  #info { font-size: 12px; padding: 6px 4px; opacity: .8; white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="cv"></canvas>
+  <div id="info">calculating…</div>
+</div>
+<script type="module">
+import { createWorld } from '../src/world/worldgen.js';
+
+const q = new URLSearchParams(location.search);
+const W = +(q.get('w') || 1024), H = +(q.get('h') || W >> 1);
+const cv = document.getElementById('cv');
+cv.width = W; cv.height = H;
+const ctx = cv.getContext('2d');
+const DEG = Math.PI / 180;
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+
+const cfg = await (await fetch('../world/aurelia.world.json')).json();
+if (q.get('seed')) cfg.seed = +q.get('seed');
+const t0 = performance.now();
+const world = createWorld(cfg);
+const tInit = performance.now() - t0;
+window.__world = world;
+
+const N = W * H;
+const hBuf = new Float32Array(N);
+const wBuf = new Float32Array(N);
+const colR = new Uint8Array(N), colG = new Uint8Array(N), colB = new Uint8Array(N);
+const moistBuf = new Float32Array(N), tempBuf = new Float32Array(N);
+const biomeId = new Uint8Array(N);
+const BIOMES = ['ocean', 'freshwater', 'beach', 'ice', 'tundra', 'taiga', 'forest', 'grass', 'savanna', 'desert', 'shrub', 'rainforest', 'rock', 'snow'];
+const bIndex = Object.fromEntries(BIOMES.map((b, i) => [b, i]));
+const bCount = new Array(BIOMES.length).fill(0);
+
+let landPx = 0;
+const t1 = performance.now();
+for (let y = 0; y < H; y++) {
+  const lat = 90 - (y + 0.5) / H * 180;
+  for (let x = 0; x < W; x++) {
+    const lon = -180 + (x + 0.5) / W * 360;
+    const s = world.sample(lat, lon);
+    const i = y * W + x;
+    hBuf[i] = s.h; wBuf[i] = s.water; moistBuf[i] = s.moist; tempBuf[i] = s.temp;
+    colR[i] = s.r * 255; colG[i] = s.g * 255; colB[i] = s.b * 255;
+    const bi = bIndex[s.biome] ?? 0;
+    biomeId[i] = bi; bCount[bi]++;
+    if (s.land) landPx++;
+    if (s.biome === 'beach' || s.biome === 'freshwater') landPx += 0; // 陆地已计入
+  }
+  if ((y & 31) === 31) await new Promise(r => setTimeout(r, 0));
+}
+const tSample = performance.now() - t1;
+
+/* ---------- 工具 ---------- */
+const px = lon => (lon + 180) / 360 * W;
+const py = lat => (90 - lat) / 180 * H;
+
+function elevColor(h) {
+  const stops = [
+    [-6500, 0.03, 0.09, 0.20], [-3200, 0.06, 0.20, 0.36], [-300, 0.09, 0.38, 0.52], [-15, 0.22, 0.58, 0.66],
+    [0, 0.80, 0.76, 0.58], [80, 0.46, 0.62, 0.30], [650, 0.72, 0.68, 0.36], [1500, 0.60, 0.47, 0.31],
+    [2500, 0.50, 0.42, 0.37], [3600, 0.72, 0.70, 0.68], [5000, 0.97, 0.98, 0.99],
+  ];
+  if (h <= stops[0][0]) return [stops[0][1], stops[0][2], stops[0][3]];
+  for (let i = 1; i < stops.length; i++) {
+    if (h <= stops[i][0]) {
+      const a = stops[i - 1], b = stops[i], t = (h - a[0]) / (b[0] - a[0]);
+      return [lerp(a[1], b[1], t), lerp(a[2], b[2], t), lerp(a[3], b[3], t)];
+    }
+  }
+  const l = stops[stops.length - 1]; return [l[1], l[2], l[3]];
+}
+function ramp(stops, t) {
+  if (t <= stops[0][0]) return [stops[0][1], stops[0][2], stops[0][3]];
+  for (let i = 1; i < stops.length; i++) {
+    if (t <= stops[i][0]) {
+      const a = stops[i - 1], b = stops[i], u = (t - a[0]) / (b[0] - a[0]);
+      return [lerp(a[1], b[1], u), lerp(a[2], b[2], u), lerp(a[3], b[3], u)];
+    }
+  }
+  const l = stops[stops.length - 1]; return [l[1], l[2], l[3]];
+}
+const MOIST_STOPS = [[0, 0.91, 0.84, 0.62], [0.25, 0.78, 0.80, 0.54], [0.45, 0.48, 0.72, 0.60], [0.65, 0.20, 0.52, 0.78], [0.85, 0.08, 0.28, 0.62], [1, 0.03, 0.12, 0.40]];
+const TEMP_STOPS = [[-25, 0.10, 0.16, 0.50], [-10, 0.26, 0.44, 0.76], [0, 0.62, 0.84, 0.92], [12, 0.96, 0.93, 0.64], [22, 0.92, 0.56, 0.28], [30, 0.74, 0.16, 0.10], [38, 0.48, 0.04, 0.04]];
+
+function shadeAt(x, y, lat) {
+  const xl = (x - 1 + W) % W, xr = (x + 1) % W;
+  const yu = Math.max(0, y - 1), yd = Math.min(H - 1, y + 1);
+  const cosLat = Math.max(0.08, Math.cos(lat * DEG));
+  const dxm = (360 / W) * 111320 * cosLat, dym = (180 / H) * 111320;
+  const dhx = (hBuf[y * W + xr] - hBuf[y * W + xl]) / (2 * dxm);
+  const dhy = (hBuf[yd * W + x] - hBuf[yu * W + x]) / (2 * dym);
+  const nx = -dhx, ny = 1, nz = -dhy;
+  const nl = Math.hypot(nx, ny, nz);
+  return (nx * -0.55 + ny * 0.66 + nz * 0.51) / nl;
+}
+
+function overlay(mode) {
+  // 经纬网
+  ctx.save();
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  ctx.beginPath();
+  for (let lo = -150; lo <= 150; lo += 30) { ctx.moveTo(px(lo), 0); ctx.lineTo(px(lo), H); }
+  for (let la = -60; la <= 60; la += 30) { ctx.moveTo(0, py(la)); ctx.lineTo(W, py(la)); }
+  ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,0.34)';
+  ctx.beginPath(); ctx.moveTo(0, py(0)); ctx.lineTo(W, py(0)); ctx.stroke();
+  // 回归线
+  ctx.setLineDash([4, 5]); ctx.strokeStyle = 'rgba(255,255,255,0.16)';
+  ctx.beginPath();
+  for (const la of [23.4, -23.4, 66.5, -66.5]) { ctx.moveTo(0, py(la)); ctx.lineTo(W, py(la)); }
+  ctx.stroke(); ctx.setLineDash([]);
+
+  // 河流 (曲流后的实际河道)
+  for (const rv of world.rivers) {
+    ctx.beginPath();
+    rv.latlon.forEach(([la, lo], i) => { const X = px(lo), Y = py(la); if (i) ctx.lineTo(X, Y); else ctx.moveTo(X, Y); });
+    const big = rv.width1 > 2.0;
+    ctx.strokeStyle = big ? 'rgba(150,230,255,0.95)' : 'rgba(130,215,255,0.8)';
+    ctx.lineWidth = big ? Math.max(1.6, W / 560) : Math.max(1.0, W / 900); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+  // 海名
+  if (cfg.seas) {
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    for (const sc of cfg.seas) {
+      const X = px(sc.lon), Y = py(sc.lat);
+      ctx.font = `italic 500 ${Math.max(11, Math.round(W / 96))}px "Microsoft YaHei", sans-serif`;
+      ctx.lineWidth = 2.4; ctx.strokeStyle = 'rgba(6,20,34,0.55)';
+      ctx.strokeText(sc.name, X, Y); ctx.fillStyle = 'rgba(170,215,240,0.72)'; ctx.fillText(sc.name, X, Y);
+    }
+  }
+
+  // 大陆名
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const c of cfg.continents) {
+    if (!c.label) continue;
+    const X = px(c.label.lon), Y = py(c.label.lat);
+    ctx.font = `600 ${Math.max(12, Math.round(W / 68))}px "Microsoft YaHei", sans-serif`;
+    ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(15,22,30,0.72)';
+    ctx.strokeText(c.name, X, Y);
+    ctx.fillStyle = 'rgba(255,255,255,0.95)';
+    ctx.fillText(c.name, X, Y);
+  }
+  // 地点预留
+  for (const p of cfg.places) {
+    const X = px(p.lon), Y = py(p.lat);
+    const r = Math.max(3.5, W / 320);
+    ctx.beginPath(); ctx.moveTo(X, Y - r); ctx.lineTo(X + r, Y); ctx.lineTo(X, Y + r); ctx.lineTo(X - r, Y); ctx.closePath();
+    ctx.fillStyle = 'rgba(90,235,230,0.95)'; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(10,25,30,0.9)'; ctx.stroke();
+    ctx.font = `500 ${Math.max(9, Math.round(W / 112))}px "Microsoft YaHei", sans-serif`;
+    ctx.lineWidth = 2.6; ctx.strokeStyle = 'rgba(8,18,26,0.8)';
+    ctx.strokeText(p.name, X, Y - r - 6); ctx.fillStyle = '#c8fbf7'; ctx.fillText(p.name, X, Y - r - 6);
+  }
+  // 起降点
+  for (const a of cfg.airports) {
+    const X = px(a.lon), Y = py(a.lat);
+    const r = Math.max(2.4, W / 460);
+    ctx.beginPath(); ctx.arc(X, Y, r, 0, 6.2832);
+    ctx.fillStyle = '#ff6a55'; ctx.fill();
+    ctx.lineWidth = 1.2; ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function draw(mode) {
+  const d = ctx.createImageData(W, H);
+  const arr = d.data;
+  for (let y = 0; y < H; y++) {
+    const lat = 90 - (y + 0.5) / H * 180;
+    for (let x = 0; x < W; x++) {
+      const i = y * W + x, o = i * 4;
+      const h = hBuf[i], w = wBuf[i];
+      const isWater = (w === w) && h < w;
+      let r = 0, g = 0, b = 0;
+      if (mode === 'moist') {
+        const c = isWater ? [0.08, 0.11, 0.16] : ramp(MOIST_STOPS, moistBuf[i]);
+        r = c[0]; g = c[1]; b = c[2];
+      } else if (mode === 'temp') {
+        const c = isWater ? [0.10, 0.12, 0.16] : ramp(TEMP_STOPS, tempBuf[i]);
+        r = c[0]; g = c[1]; b = c[2];
+      } else if (mode === 'biome') {
+        r = colR[i] / 255; g = colG[i] / 255; b = colB[i] / 255;
+        if (!isWater) {
+          const sh = clamp(0.60 + 0.58 * shadeAt(x, y, lat), 0.38, 1.2);
+          r *= sh; g *= sh; b *= sh;
+        }
+      } else {
+        const c = elevColor(h);
+        r = c[0]; g = c[1]; b = c[2];
+        if (!isWater) {
+          const sh = clamp(0.60 + 0.58 * shadeAt(x, y, lat), 0.38, 1.2);
+          r *= sh; g *= sh; b *= sh;
+        }
+      }
+      arr[o] = clamp(r, 0, 1) * 255; arr[o + 1] = clamp(g, 0, 1) * 255; arr[o + 2] = clamp(b, 0, 1) * 255; arr[o + 3] = 255;
+    }
+  }
+  ctx.putImageData(d, 0, 0);
+  overlay(mode);
+}
+
+const airportLog = cfg.airports.map(a => {
+  const s = world.sample(a.lat, a.lon);
+  return { id: a.id, name: a.name, h: Math.round(s.h), biome: s.biome, water: s.water === s.water && s.h < s.water };
+});
+const placeLog = cfg.places.map(p => {
+  const s = world.sample(p.lat, p.lon);
+  return { id: p.id, name: p.name, h: Math.round(s.h), biome: s.biome, water: s.water === s.water && s.h < s.water };
+});
+const riverLog = world.rivers.map(r => ({ id: r.id, lenKm: Math.round(r.total), src: Math.round(r.srcLevel), mouth: Math.round(r.mouthLevel) }));
+const lakeLog = world.lakes.map(l => ({ id: l.id, level: Math.round(l.level) }));
+let icePx = 0;
+for (let i = 0; i < N; i++) { const b = BIOMES[biomeId[i]]; if (b === 'ice' || b === 'snow') icePx++; }
+const hist = {}; BIOMES.forEach((b, i) => { if (bCount[i]) hist[b] = +(bCount[i] / N * 100).toFixed(1) + '%'; });
+
+window.__stats = { tInit: Math.round(tInit), tSample: Math.round(tSample), W, H, landPct: +(landPx / N * 100).toFixed(1), hist, airports: airportLog, places: placeLog, rivers: riverLog, lakes: lakeLog };
+document.getElementById('info').textContent = JSON.stringify(window.__stats);
+console.log('STATS', JSON.stringify(window.__stats));
+window.__draw = draw;
+window.__ready = true;
+draw('biome');
+</script>
+</body>
+</html>

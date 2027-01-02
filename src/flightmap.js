@@ -1,5 +1,15 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import { WORLD_P, clamp, lerp, wrapDelta } from './noise.js';
 import { terrainHeight, zoneLabel, airportInfo, roadXAt, cityInfo } from './scenes.js';
+import { PLANET_R, latLonToDir } from './planet.js';
+
+const DEG = Math.PI / 180;
+const wrap180 = d => d - Math.round(d / 360) * 360;
+function haversineM(lat1, lon1, lat2, lon2) {
+  const la1 = lat1 * DEG, la2 = lat2 * DEG, dLa = (lat2 - lat1) * DEG, dLo = wrap180(lon2 - lon1) * DEG;
+  const a = Math.sin(dLa / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLo / 2) ** 2;
+  return 2 * PLANET_R * Math.asin(Math.min(1, Math.sqrt(a)));
+}
 
 const P = WORLD_P;
 export const GLOBE_MIN_DIST = 30000;
@@ -30,6 +40,31 @@ export class TrackLog {
   }
   sample(S, force = false) {
     if (!force && S.mode !== 'flying') return;
+    if (S.planetMode) {
+      const lat = S.planetLat || 0, lon = S.planetLon || 0;
+      if (!this.pts.length) {
+        this.pts.push({ x: S.offset, z: S.progress, lat, lon, alt: S.alt, h: S.heading, t: S.flightSec });
+        this.lastT = S.flightSec; this.lastX = S.offset; this.lastZ = S.progress;
+        this.maxAlt = S.alt;
+        return;
+      }
+      const dt = S.flightSec - this.lastT;
+      const dist = haversineM(this._lastLat ?? lat, this._lastLon ?? lon, lat, lon);
+      if (!force && dt < this.minDt && dist < this.minDist) return;
+      const prev = this.pts[this.pts.length - 1];
+      if (Math.abs(lon - prev.lon) > 180) this.seams++; // 跨越 ±180° 经线计数
+      this.pts.push({ x: S.offset, z: S.progress, lat, lon, alt: S.alt, h: S.heading, t: S.flightSec });
+      this.lastT = S.flightSec; this.lastX = S.offset; this.lastZ = S.progress;
+      this._lastLat = lat; this._lastLon = lon;
+      if (S.alt > this.maxAlt) this.maxAlt = S.alt;
+      if (this.pts.length > MAX_PTS) {
+        const last = this.pts[this.pts.length - 1];
+        this.pts = this.pts.filter((_, i) => i % 2 === 0);
+        if (this.pts[this.pts.length - 1] !== last) this.pts.push(last);
+        this.minDt *= 2; this.minDist *= 2;
+      }
+      return;
+    }
     const x = S.offset, z = S.progress;
     if (!this.pts.length) {
       this.pts.push({ x, z, alt: S.alt, h: S.heading, t: S.flightSec });
@@ -199,7 +234,38 @@ export class FlightMap {
     this.mmViewBtn.textContent = this.localFollow ? '跟随' : '全域';
   }
 
+  // 球面星球航图模式: 底图直接使用卫星贴图, 叠加全球 10 座机场与经纬度航迹
+  setPlanetMode(planet, sites) {
+    this.planetMode = true;
+    this.planet = planet;
+    this.planetSites = sites || planet.sites;
+    this.baseReady = true;
+    this.baseProgress = 1;
+    this._genToken++;
+    this._uvOfPlanet = p => [wrap01((p.lon || 0) / 360 + 0.5), wrap01((p.lat || 0) / 180 + 0.5)];
+    // 修改底部说明文案
+    const noteEl = document.querySelector('.map-note.dim');
+    if (noteEl) noteEl.textContent = `云澜星 AURELIA · 半径 ${(planet.R / 1000).toFixed(0)} km 原创微缩星球；包含 7 大生态圈、4 块大陆与 4 条群岛链。`;
+    const mviewWorldBtn = document.querySelector('[data-mview="world"]');
+    if (mviewWorldBtn) mviewWorldBtn.textContent = '全球卫星图';
+    const mmViewBtn = document.getElementById('mmViewBtn');
+    if (mmViewBtn) mmViewBtn.title = '切换 局部跟随 / 全球卫星图';
+  }
+
   resetForScene(sc, startX, startZ) {
+    if (this.planetMode) {
+      this.sc = sc;
+      this.ap = sc.airport || airportInfo(sc);
+      this.track.reset();
+      this.track._lastLat = undefined; this.track._lastLon = undefined;
+      this.track.sample({ ...this.S, mode: 'flying', offset: startX, progress: startZ, flightSec: 0 }, true);
+      this.baseReady = true; this.baseProgress = 1; this.peaks = [];
+      this._genToken++;
+      if (this.modalOpen) this.closeModal();
+      this.hideArrival();
+      this._syncToggleLabels();
+      return;
+    }
     const key = `${sc.id}:${sc.seed}`;
     const canReuse = this._baseKey === key && this.baseReady;
     this.sc = sc;
@@ -439,8 +505,175 @@ export class FlightMap {
     this.peaks = chosen;
   }
 
+  // ---------------- 球面星球卫星航图绘制 (等距圆柱投影 + 航向旋转 + 180° 经线连续) ----------------
+  _drawPlanetMap(ctx, o) {
+    const { W, H } = o;
+    const u = o.uiScale || 1;
+    const w = W / u, h = H / u;
+    const k = o.k, cxLon = o.cx ?? 0, czLat = o.cz ?? 0, rot = o.rot || 0;
+    const Rm = PLANET_R, mapC = this.planet.mapCanvas;
+    const IW = mapC.width, IH = mapC.height;
+    const sy = DEG * Rm * k; // px / 纬度度
+    const sx = Math.max(sy * 0.03, DEG * Rm * Math.cos(clamp(czLat, -86, 86) * DEG) * k); // px / 经度度
+
+    ctx.save();
+    ctx.fillStyle = '#0a121c';
+    ctx.fillRect(0, 0, W, H);
+
+    // 旋转画布系下的底图投影
+    ctx.save();
+    ctx.translate(W / 2, H / 2);
+    ctx.rotate(rot);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    const m11 = (360 / IW) * sx, m22 = (180 / IH) * sy;
+    for (const shift of [-360, 0, 360]) {
+      const tx = (-180 + shift - cxLon) * sx, ty = -(90 - czLat) * sy;
+      ctx.save();
+      ctx.transform(m11, 0, 0, m22, tx, ty);
+      ctx.drawImage(mapC, 0, 0);
+      ctx.restore();
+    }
+    // 经纬网 (每 10°)
+    ctx.strokeStyle = 'rgba(210, 232, 250, 0.10)';
+    ctx.lineWidth = 1;
+    const lonStep = k * sy * 1.2 > 140 ? 30 : 10;
+    for (let L = -180; L <= 180; L += lonStep) {
+      const X = (L - cxLon) * sx;
+      if (Math.abs(X) > W * 1.2) continue;
+      ctx.beginPath(); ctx.moveTo(X, -H * 1.2); ctx.lineTo(X, H * 1.2); ctx.stroke();
+    }
+    for (let B = -80; B <= 80; B += lonStep) {
+      const Y = -(B - czLat) * sy;
+      if (Math.abs(Y) > H * 1.2) continue;
+      ctx.beginPath(); ctx.moveTo(-W * 1.2, Y); ctx.lineTo(W * 1.2, Y); ctx.stroke();
+    }
+
+    // 航迹 (连续展开经度链, 避免跨 180° 经线拉横线)
+    const pts = this.track.pts;
+    const total = o.count != null ? Math.min(pts.length, o.count) : pts.length;
+    if (total > 1 && o.drawTrack !== false) {
+      const lonChain = new Float64Array(total);
+      lonChain[0] = pts[0].lon || 0;
+      for (let i = 1; i < total; i++) {
+        if (pts[i].brk) { lonChain[i] = pts[i].lon || 0; continue; }
+        lonChain[i] = lonChain[i - 1] + wrap180((pts[i].lon || 0) - (pts[i - 1].lon || 0));
+      }
+      const paths = [];
+      let cur = [];
+      for (let i = 0; i < total; i++) {
+        const b = pts[i];
+        if (b.brk && cur.length) { paths.push(cur); cur = []; }
+        for (const shift of [-360, 0, 360]) {
+          const X = (lonChain[i] + shift - cxLon) * sx, Y = -((b.lat || 0) - czLat) * sy;
+          if (Math.abs(X) > W * 1.5 || Math.abs(Y) > H * 1.5) {
+            if (cur.length) { paths.push(cur); cur = []; }
+          } else {
+            cur.push(X, Y);
+          }
+        }
+      }
+      if (cur.length) paths.push(cur);
+      ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+      const b0 = pts[0], b1 = pts[total - 1];
+      const grad = ctx.createLinearGradient((lonChain[0] - cxLon) * sx, -((b0.lat || 0) - czLat) * sy,
+        (lonChain[total - 1] - cxLon) * sx + 1, -((b1.lat || 0) - czLat) * sy);
+      grad.addColorStop(0, '#62c3f2'); grad.addColorStop(0.5, '#efb45c'); grad.addColorStop(1, '#f58e2a');
+      const lw = (o.lineW || 2.4) * u;
+      for (const pass of [
+        { color: 'rgba(10, 14, 20, 0.80)', width: lw * 2.5 },
+        { color: 'rgba(240, 183, 102, 0.25)', width: lw * 4.2 },
+        { color: grad, width: lw },
+      ]) {
+        ctx.strokeStyle = pass.color; ctx.lineWidth = pass.width;
+        for (const arr of paths) {
+          if (arr.length < 4) continue;
+          ctx.beginPath();
+          ctx.moveTo(arr[0], arr[1]);
+          for (let q = 2; q < arr.length; q += 2) ctx.lineTo(arr[q], arr[q + 1]);
+          ctx.stroke();
+        }
+      }
+    }
+    ctx.restore(); // 退出旋转系, 回到像素坐标 (经 u 缩放前)
+
+    // 屏幕空间符号与标注
+    ctx.save();
+    ctx.scale(u, u);
+    const toScreenLL = (lon, lat) => {
+      const X = (lon - cxLon) * sx, Y = -(lat - czLat) * sy;
+      return [w / 2 + X * Math.cos(rot) - Y * Math.sin(rot), h / 2 + X * Math.sin(rot) + Y * Math.cos(rot)];
+    };
+
+    // 10 座机场标注 (全域图全部显示, 局部图只显示视野内的)
+    const showAllLabels = o.labels !== false;
+    if (this.planetSites) {
+      for (const ap of this.planetSites) {
+        // 相对中心经线取最近经度副本
+        const nearLon = cxLon + wrap180(ap.lon - cxLon);
+        const [px, py] = toScreenLL(nearLon, ap.lat);
+        if (px < -60 || px > w + 60 || py < -40 || py > h + 40) continue;
+        const isHome = this.ap && ap.id === this.ap.id;
+        ctx.save();
+        ctx.strokeStyle = isHome ? '#f0b76a' : 'rgba(150, 205, 245, 0.92)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath(); ctx.arc(px, py, isHome ? 6 : 4.5, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = isHome ? 'rgba(240,183,106,0.3)' : 'rgba(20,34,48,0.8)'; ctx.fill();
+        ctx.font = '600 10px "Chakra Petch", sans-serif';
+        ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        const label = showAllLabels ? `${ap.code} · ${ap.name.replace('机场', '')}` : ap.code;
+        const tw = ctx.measureText(label).width + 10;
+        ctx.fillStyle = 'rgba(10, 18, 26, 0.72)';
+        roundRect(ctx, px + 8, py - 8, tw, 16, 4); ctx.fill();
+        ctx.fillStyle = isHome ? '#ffd598' : '#cfe8fa';
+        ctx.fillText(label, px + 13, py + 0.5);
+        ctx.restore();
+      }
+    }
+
+    const p0 = pts[0];
+    if (p0) {
+      const [sx0, sy0] = toScreenLL(cxLon + wrap180((p0.lon || 0) - cxLon), p0.lat || 0);
+      if (sx0 > -20 && sx0 < w + 20 && sy0 > -20 && sy0 < h + 20) {
+        ctx.beginPath(); ctx.arc(sx0, sy0, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#93b9d1'; ctx.fill();
+        ctx.lineWidth = 1.8; ctx.strokeStyle = '#10161d'; ctx.stroke();
+        if (showAllLabels && !o.small) drawPill(ctx, sx0 + 10, sy0 - 13, '起飞点 A', '#bfe0f5');
+      }
+    }
+    if (o.endPoint) {
+      const [ex, ey] = toScreenLL(cxLon + wrap180((o.endPoint.lon || 0) - cxLon), o.endPoint.lat || 0);
+      if (ex > -20 && ex < w + 20 && ey > -20 && ey < h + 20) {
+        ctx.beginPath(); ctx.arc(ex, ey, 7.5, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(226,178,120,0.55)'; ctx.lineWidth = 2.5; ctx.stroke();
+        ctx.beginPath(); ctx.arc(ex, ey, 5, 0, Math.PI * 2);
+        ctx.fillStyle = '#e2b278'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#10161d'; ctx.stroke();
+        if (showAllLabels && !o.small) drawPill(ctx, ex + 12, ey + 11, '终点 B', '#f5d2a0');
+      }
+    }
+    if (o.headWorld) {
+      const [hx, hy] = toScreenLL(cxLon + wrap180((o.headWorld.lon || 0) - cxLon), o.headWorld.lat || 0);
+      const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.006);
+      ctx.beginPath(); ctx.arc(hx, hy, 9 + pulse * 5, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(226, 178, 120, 0.22)'; ctx.fill();
+      ctx.beginPath(); ctx.arc(hx, hy, 5, 0, Math.PI * 2);
+      ctx.fillStyle = '#f0b76a'; ctx.fill(); ctx.lineWidth = 2; ctx.strokeStyle = '#10161d'; ctx.stroke();
+    }
+    if (o.plane) {
+      let px, py;
+      if (o.plane.fixedCenter) [px, py] = [w / 2, h / 2];
+      else [px, py] = toScreenLL(cxLon + wrap180((o.plane.lon || 0) - cxLon), o.plane.lat || 0);
+      drawChevron(ctx, px, py, rot + (o.planeRot || 0), o.planeScale || 1);
+    }
+    if (o.scaleBar !== false) drawScaleBar(ctx, k / u, w, h, o.small);
+    if (o.compass) drawCompass(ctx, w - 29, 31, rot);
+    ctx.restore();
+    ctx.restore();
+  }
+
   // ---------------- 通用平面绘制 (连续世界坐标 + 周期平铺) ----------------
   _drawMap(ctx, o) {
+    if (this.planetMode) return this._drawPlanetMap(ctx, o);
     const { W, H } = o;
     const u = o.uiScale || 1;      // 屏幕空间 UI 的 DPR 缩放 (绘制统一在逻辑像素坐标)
     const w = W / u, h = H / u;
@@ -653,6 +886,27 @@ export class FlightMap {
   _drawMini() {
     const S = this.S;
     const W = this.mmCanvas.width, H = this.mmCanvas.height;
+    if (this.planetMode) {
+      const rot = this.northUp ? 0 : S.heading;
+      const k = this.localFollow ? H / 24000 : (Math.min(W, H) * 0.95) / (2 * Math.PI * PLANET_R);
+      this._drawMap(this.mmCtx, {
+        W, H, k, cx: this.localFollow ? (S.planetLon || 0) : 0, cz: this.localFollow ? (S.planetLat || 0) : 0, rot,
+        uiScale: W / 240,
+        plane: { fixedCenter: true },
+        planeRot: -S.heading,
+        planeScale: 1.55,
+        lineW: this.localFollow ? 1.9 : 1.3,
+        labels: !this.localFollow,
+        small: true, compass: true,
+      });
+      const dist = S.travel;
+      const f = clamp(dist / GLOBE_MIN_DIST, 0, 1);
+      this.mmProgFill.style.width = `${(f * 100).toFixed(1)}%`;
+      this.mmProgText.textContent = `环球轨迹 ${(dist / 1000).toFixed(1)} km`;
+      this.mmLap.textContent = `${(S.planetLat || 0).toFixed(2)}° ${(S.planetLat || 0) >= 0 ? 'N' : 'S'} · ${(S.planetLon || 0).toFixed(2)}°`;
+      void f;
+      return;
+    }
     const rot = this.northUp ? 0 : S.heading;
     let k, cx, cz;
     const uiScale = W / 240;
@@ -695,6 +949,31 @@ export class FlightMap {
     const S = this.S;
     void dt;
     const W = this.modalCanvas.width, H = this.modalCanvas.height;
+    if (this.planetMode) {
+      const local = this.modalView === 'local';
+      const cssSide = this.modalCanvas.clientWidth || 600;
+      const k = local ? H / 28000 : (Math.min(W, H) * 0.94) / (2 * Math.PI * PLANET_R);
+      const cx = local ? (S.planetLon || 0) : 0, cz = local ? (S.planetLat || 0) : 0;
+      const rot = this.northUp ? 0 : S.heading;
+      this._drawMap(this.modalCtx, {
+        W, H, k, cx, cz, rot,
+        uiScale: W / cssSide,
+        plane: { fixedCenter: true },
+        planeRot: -S.heading,
+        planeScale: 1.6,
+        lineW: local ? 2.2 : 1.6,
+        labels: true, compass: true,
+      });
+      this.mapDist.textContent = `${(S.travel / 1000).toFixed(2)} km`;
+      this.mapTime.textContent = fmtMin(S.flightSec);
+      this.mapLaps.textContent = `${(S.planetLat || 0).toFixed(2)}°N · ${(S.planetLon || 0).toFixed(2)}°E`;
+      this.mapAirport.textContent = this.ap ? `${this.ap.name} ${this.ap.code}` : '云澜星';
+      const f = clamp(S.travel / 1000000, 0, 1);
+      this.mapUnlockFill.style.width = `${(f * 100).toFixed(1)}%`;
+      this.mapUnlockText.textContent = `赤道周长 1,005 km · 已飞 ${(S.travel / 1000).toFixed(1)} km`;
+      this.mapCoord.textContent = `LAT ${(S.planetLat || 0).toFixed(3)}° · LON ${(S.planetLon || 0).toFixed(3)}°`;
+      return;
+    }
     const local = this.modalView === 'local';
     const cssSide = this.modalCanvas.clientWidth || 600;
     const k = local ? H / 26000 : Math.min(W, H) * 0.92 / P;
@@ -770,6 +1049,30 @@ export class FlightMap {
 
     const pts = this.track.pts;
     const p0 = pts[0], p1 = pts[pts.length - 1];
+    if (this.planetMode && p0 && p1) {
+      const d0 = latLonToDir(p0.lat || 0, p0.lon || 0, {}), d1 = latLonToDir(p1.lat || 0, p1.lon || 0, {});
+      const fromTxt = this.ap && haversineM(p0.lat || 0, p0.lon || 0, this.ap.lat, this.ap.lon) < 3500
+        ? `${this.ap.name}附近` : this.planet.zoneLabelAt(d0.x, d0.y, d0.z, this.planet.heightAt(d0.x, d0.y, d0.z));
+      const toTxt = this.planet.zoneLabelAt(d1.x, d1.y, d1.z, this.planet.heightAt(d1.x, d1.y, d1.z));
+      this.arRouteFrom.textContent = fromTxt;
+      this.arRouteTo.textContent = toTxt;
+      if (this.globe) this.globe.setLabelsText(`起点 · ${fromTxt}`, `终点 · ${toTxt}`);
+      this.arNetDist.textContent = `${(haversineM(p0.lat || 0, p0.lon || 0, p1.lat || 0, p1.lon || 0) / 1000).toFixed(1)} km`;
+      this.arMaxAlt.textContent = `${Math.round(this.track.maxAlt)} m`;
+      this.arSeams.textContent = `${this.track.seams} 次`;
+      this.arGlobeHint.textContent = '拖拽球体可自由旋转 · 金色轨迹为本次飞行在云澜星上的真实球面航迹';
+      this._syncArGlobeButton();
+      this._fitArrivalView();
+      this._sizeArMapCanvas();
+      if (this.globe) {
+        this.globe.prepare({
+          baseCanvas: this.planet.mapCanvas,
+          sc: this.sc, ap: this.ap, trackPts: this.track.pts, start: p0, end: p1,
+          uvOf: this._uvOfPlanet,
+        });
+      }
+      return;
+    }
     if (p0 && p1) {
       const gh0 = terrainHeight(this.sc, p0.x, p0.z);
       const gh1 = terrainHeight(this.sc, p1.x, p1.z);
@@ -822,6 +1125,19 @@ export class FlightMap {
 
   _fitArrivalView() {
     const pts = this.track.pts;
+    if (this.planetMode && pts.length) {
+      // 以首点为基准展开经度, 求包围盒中心与跨幅 (米)
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const p of pts) {
+        const x = wrap180((p.lon || 0) - (p0Lon(pts))) * DEG * PLANET_R * Math.cos((p.lat || 0) * DEG);
+        const y = (p.lat || 0) * DEG * PLANET_R;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (y < minY) minY = y; if (y > maxY) maxY = y;
+      }
+      const sxM = Math.max(8000, (maxX - minX) * 1.3), szM = Math.max(8000, (maxY - minY) * 1.3);
+      this.arBox = { planetBox: true, cx: p0Lon(pts) + ((minX + maxX) / 2) / (DEG * PLANET_R), cz: ((minY + maxY) / 2) / (DEG * PLANET_R), sx: sxM, sz: szM };
+      return;
+    }
     let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
     for (const p of pts) {
       if (p.x < minX) minX = p.x; if (p.x > maxX) maxX = p.x;
@@ -901,7 +1217,7 @@ export class FlightMap {
         count,
         drawTrack: true,
         headWorld: ease < 0.999 ? head : null,
-        plane: ease < 0.999 && head ? { x: head.x, z: head.z, fixedCenter: false } : null,
+        plane: ease < 0.999 && head ? (this.planetMode ? { lon: head.lon, lat: head.lat, fixedCenter: false } : { x: head.x, z: head.z, fixedCenter: false }) : null,
         planeRot: head ? -head.h : 0,
         planeScale: 1.5,
         lineW: 2.2,
@@ -994,6 +1310,8 @@ export class FlightMap {
     this.onToast('航图 PNG 已导出');
   }
 }
+
+function p0Lon(pts) { return (pts[0] && pts[0].lon) || 0; }
 
 function roundRect(ctx, x, y, w, h, r) {
   ctx.beginPath();

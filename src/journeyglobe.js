@@ -1,3 +1,4 @@
+// [LEGACY-M0] 旧 160km 微缩星球「云澜星」场景模块（入口 legacy.html → src/main.js）。M1 起由 src/m1.js + src/world/* 取代，仅作对照保留，不再新增功能。
 import * as THREE from 'three';
 import { WORLD_P } from './noise.js';
 import { worldToUV } from './flightmap.js';
@@ -191,19 +192,21 @@ export class JourneyGlobe {
     if (this.lblB) this.lblB.querySelector('span').textContent = this._lblBText;
   }
 
-  prepare({ baseCanvas, trackPts, start, end }) {
+  prepare({ baseCanvas, trackPts, start, end, uvOf = null }) {
     this.ensure();
+    this._uvOf = uvOf;
+    const toUV = uvOf || (p => worldToUV(p.x, p.z));
     // 颜色贴图: 底图 + 清晰航迹
     const colC = document.createElement('canvas'); colC.width = TW; colC.height = TH;
     const cg = colC.getContext('2d');
     cg.drawImage(baseCanvas, 0, 0, TW, TH);
-    this._paintTrack(cg, TW, TH, trackPts, false);
+    this._paintTrack(cg, TW, TH, trackPts, false, toUV);
 
     // 自发光贴图: 黑底琥珀航迹辉光
     const emC = document.createElement('canvas'); emC.width = TW; emC.height = TH;
     const eg = emC.getContext('2d');
     eg.fillStyle = '#000'; eg.fillRect(0, 0, TW, TH);
-    this._paintTrack(eg, TW, TH, trackPts, true);
+    this._paintTrack(eg, TW, TH, trackPts, true, toUV);
 
     if (this.mapTex) this.mapTex.dispose();
     if (this.emisTex) this.emisTex.dispose();
@@ -222,8 +225,8 @@ export class JourneyGlobe {
     m.emissiveMap = this.emisTex;
     m.needsUpdate = true;
 
-    this.startUV = start ? worldToUV(start.x, start.z) : [0.5, 0.5];
-    this.endUV = end ? worldToUV(end.x, end.z) : [0.5, 0.5];
+    this.startUV = start ? toUV(start) : [0.5, 0.5];
+    this.endUV = end ? toUV(end) : [0.5, 0.5];
     // 球面起终点单位向量与几何中点方向, 据此计算机位方位/仰角/距离使两端都落在安全视域内
     const sDir = sphPos(this.startUV[0], this.startUV[1]).normalize();
     const eDir = sphPos(this.endUV[0], this.endUV[1]).normalize();
@@ -247,18 +250,22 @@ export class JourneyGlobe {
     this.renderer.compile(this.scene, this.camera);
   }
 
-  _paintTrack(g, TW_, TH_, pts, emissive) {
+  _paintTrack(g, TW_, TH_, pts, emissive, toUV = null) {
     if (!pts || pts.length < 2) return;
-    // 分连续小段画三遍横向包裹副本; 跨纬度极点缝(z 周期界)的段跳过
+    const uvFn = toUV || (p => worldToUV(p.x, p.z));
+    // 分连续小段画三遍横向包裹副本; 跨周期/跨 180° 经线的段做经度连续展开
     const segments = [];
-    for (let i = 1; i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      if (b.brk) continue;
-      if (Math.floor(a.z / P + 0.5) !== Math.floor(b.z / P + 0.5)) continue;
-      const [u0, v0] = worldToUV(a.x, a.z);
-      const x0 = u0 * TW_, y0 = (1 - v0) * TH_;
-      const x1 = x0 + (b.x - a.x) / P * TW_, y1 = y0 - (b.z - a.z) / P * TH_;
+    let prevU = null, prevV = null, prevUnwrappedU = null;
+    for (let i = 0; i < pts.length; i++) {
+      const pt = pts[i];
+      const [u0, v0] = uvFn(pt);
+      if (pt.brk || prevU == null) { prevU = u0; prevV = v0; prevUnwrappedU = u0; continue; }
+      let du = u0 - prevU;
+      if (Math.abs(du) > 0.5) du -= Math.sign(du); // 经度跨 ±180° 取短弧
+      const u0w = prevUnwrappedU, u1w = prevUnwrappedU + du;
+      const x0 = u0w * TW_, y0 = (1 - prevV) * TH_, x1 = u1w * TW_, y1 = (1 - v0) * TH_;
       segments.push([x0, y0, x1, y1]);
+      prevU = u0; prevV = v0; prevUnwrappedU = u1w;
     }
     g.lineCap = 'round'; g.lineJoin = 'round';
     const passes = emissive

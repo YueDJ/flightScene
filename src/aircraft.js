@@ -347,6 +347,7 @@ function paintLivery(cv, accent, secondary) {
 export class Aircraft {
   constructor() {
     this.group = new THREE.Group();
+    this.group.rotation.order = 'YXZ';
     this.time = 0;
     this.cv = makeCanvases();
     paintLivery(this.cv, LIVERIES[0].accent, LIVERIES[0].secondary);
@@ -669,6 +670,7 @@ export class Aircraft {
     // 近裁剪面取 8m: 0.3m 会让千米外深度精度不足, 导致水面/远地形 z-fighting 闪烁
     // 相机独立挂在场景根上 (由 main.js 每帧按机身位置 + 稳定姿态摆放), 不继承机体滚转/颠簸
     this.camera = new THREE.PerspectiveCamera(66, 16 / 9, 8, 52000);
+    this.camera.rotation.order = 'YXZ';
     this.viewPitch = 22;
     this.baseFov = 66;
 
@@ -676,6 +678,8 @@ export class Aircraft {
       if (o.isMesh && !o.material.transparent && o.material !== interior) o.castShadow = true;
     });
     this.fairing.castShadow = false;
+    // 相机已改为云台稳定坐标, 不再精确位于支杆末端; 隐藏仅作挂点装饰的支杆, 避免转弯时从尾翼伸出露馅
+    this.fairing.visible = false;
   }
 
   setLivery(l) {
@@ -701,7 +705,7 @@ export class Aircraft {
     // instead so the full wingspan stays in frame on portrait screens
     const k = Math.min(2, Math.max(1, 0.95 / Math.max(aspect, 0.3)));
     this.mount.position.set(0, 8.5 * k, 22.0 * k);
-    const fy = 8.5 * k, fz = 22.0 * k;
+    const fy = 13.0 * k, fz = 22.0 * k;
     const len = Math.hypot(fy - 1.5, fz - 3.32);
     this.fairing.scale.y = len / 12;
     this.fairing.position.set(0, (1.5 + fy) / 2, (3.32 + fz) / 2);
@@ -721,7 +725,8 @@ export class Aircraft {
         const c = (t + L.phase) % 1.6;
         on = (c < 0.06 || (c > 0.14 && c < 0.2)) ? 1 : 0.04;
       }
-      L.spr.material.opacity = on * 0.9;
+      // 航行灯/防撞灯/频闪灯: 白天柔和, 黄昏与夜间显著增亮 (M18)
+      L.spr.material.opacity = on * (L.mode === 'nav' ? 0.16 + 0.84 * night : 0.35 + 0.65 * night);
       const base = L.mode === 'nav' ? 1 : on;
       L.bulb.material.color.copy(L.spr.material.color).multiplyScalar(0.3 + base * 0.7);
     }

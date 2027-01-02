@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>尾风 TAILWIND · 山海界 M1</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #05080d; color: #e8eef4; font-family: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; }
+  #scene { display: block; width: 100vw; height: 100vh; }
+  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #05080d; z-index: 20; gap: 14px; }
+  #boot .logo { font-size: 26px; letter-spacing: 6px; font-weight: 700; color: #e7c48f; }
+  #boot .logo span { font-size: 13px; letter-spacing: 4px; color: #8fa4b8; margin-left: 8px; }
+  #boot .note { font-size: 13px; color: #8496a8; }
+  #hud { position: fixed; left: 16px; top: 14px; z-index: 10; background: rgba(8, 14, 22, 0.58); border: 1px solid rgba(140, 180, 220, 0.18); border-radius: 10px; padding: 10px 14px; font-size: 12.5px; line-height: 1.75; backdrop-filter: blur(6px); min-width: 236px; pointer-events: none; }
+  #hud b { color: #9fe0ff; font-weight: 600; font-variant-numeric: tabular-nums; }
+  #hud .title { font-size: 11px; letter-spacing: 2px; color: #e7c48f; margin-bottom: 2px; }
+  #hud .dim { color: #7f93a6; }
+  #keys { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 10; background: rgba(8, 14, 22, 0.55); border-radius: 8px; padding: 6px 14px; font-size: 12px; color: #a9bccd; white-space: nowrap; pointer-events: none; }
+  #keys b { color: #e7c48f; font-weight: 600; margin-right: 2px; }
+  #err { position: fixed; left: 16px; bottom: 16px; z-index: 30; color: #ff8a7a; font-size: 12px; white-space: pre-wrap; max-width: 70vw; }
+</style>
+<script type="importmap">
+{ "imports": { "three": "./lib/three.module.js" } }
+</script>
+</head>
+<body>
+<canvas id="scene"></canvas>
+<div id="boot"><div class="logo">尾风 <span>TAILWIND · SHANHAI M1</span></div><div class="note" id="bootNote">正在生成山海界…</div></div>
+<div id="hud" class="hidden" style="display:none">
+  <div class="title">山海界 · SHANHAI</div>
+  <div>位置 <b id="hLat">—</b> <b id="hLon">—</b></div>
+  <div>高度 <b id="hAlt">—</b> <span class="dim">航向</span> <b id="hHdg">—</b></div>
+  <div>空速 <b id="hSpd">—</b> <span class="dim">油门</span> <b id="hThr">—</b></div>
+  <div>生态 <b id="hBiome">—</b> <span class="dim">地面</span> <b id="hGnd">—</b></div>
+  <div class="dim">瓦片 <b id="hTiles">—</b> · 待建 <b id="hPend">—</b> · <b id="hFps">—</b> fps</div>
+</div>
+<div id="keys" style="display:none"><b>W/S</b> 俯仰 · <b>A/D</b> 转向 · <b>Shift/Q</b> 油门 · <b>V</b> 追尾/轨道 · <b>L</b> 下一机场 · <b>R</b> 重置 · <b>拖拽/滚轮</b> 轨道</div>
+<div id="err"></div>
+<script type="module" src="src/m1.js"></script>
+</body>
+</html>
