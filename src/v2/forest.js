@@ -13,11 +13,11 @@ const CELL_M = (Math.PI / 2 * 6371000) / N;
 const NK = 4;                               // 实树种类 (针叶/阔叶/白桦/灌丛)
 const K_BOULDER = 4, K_FLOWER = 5, K_IMP_C = 6, K_IMP_B = 7;
 const KALL = 8;
-const CAPS = [11000, 12000, 7000, 3500, 3200, 4200, 36000, 36000];
+const CAPS = [16000, 20000, 11000, 5000, 3200, 4200, 30000, 30000];
 // 严格不相交带 (相邻带共享半径, 同格永不被两条带同时写入 → 无来回改写/闪烁):
-//   0–1200m 实树 (16.7m 子格, 容量覆盖全部格子不饱和); 1200–6800m 林丛卡片 (每 66m 格 1 张, 覆盖整格冠层); 6.8km 外 2 格抽样
+//   0–2000m 实树 (22m 子格 3×3, 容量覆盖全部格子不饱和); 2000–6800m 树列卡片 (每 66m 格 1 张, 4 株一排); 6.8km 外 2 格抽样
 const BANDS = [
-  { r: 1200, st: 1, k: 1.0, sub: 4 },
+  { r: 2000, st: 1, k: 1.0, sub: 3 },
   { r: 6800, st: 1, k: 1.0, sub: 1, imp: true },
   { r: 11000, st: 2, k: 1.0, sub: 1, imp: true },
 ];
@@ -274,35 +274,36 @@ function makeTreeAtlas() {
   const W = 256, H = 128, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.clearRect(0, 0, W, H);
-  // 左: 云杉小林丛 (5 株错落); 近白明暗着色图 (× 线性树种色 → 与实树同色)
+  // 左半: 云杉一排 4 株 (清晰剪影, 株间留空, 近白明暗图 × 线性树种色)
   {
     const base = 124;
-    const trees = [[26, 96, 17], [52, 112, 21], [78, 88, 16], [101, 106, 20], [70, 70, 14]];
+    const trees = [[18, 66, 13], [47, 90, 15], [77, 62, 13], [105, 84, 14]];
     for (const [cx, hh, w0] of trees) {
-      g.fillStyle = '#7a6c58'; g.fillRect(cx - 2, base - 12, 4, 12);
+      g.fillStyle = '#7a6c58'; g.fillRect(cx - 1.5, base - 10, 3, 10);
       const tiers = 4;
       for (let i = 0; i < tiers; i++) {
         const f = i / tiers;
-        const w = w0 * (1 - f * 0.62);
-        const yB = base - 8 - f * hh * 0.72;
+        const w = w0 * (1 - f * 0.58);
+        const yB = base - 8 - f * hh * 0.80;
         const yT = yB - hh * 0.34;
         const gr = g.createLinearGradient(cx - w, 0, cx + w, 0);
-        gr.addColorStop(0, '#8e9a84'); gr.addColorStop(0.45, '#eef3e4'); gr.addColorStop(1, '#77856d');
+        gr.addColorStop(0, '#87947e'); gr.addColorStop(0.45, '#edf2e2'); gr.addColorStop(1, '#74826a');
         g.fillStyle = gr;
         g.beginPath(); g.moveTo(cx, yT); g.lineTo(cx - w, yB); g.lineTo(cx, yB - 2); g.lineTo(cx + w, yB); g.closePath(); g.fill();
       }
     }
   }
-  // 右: 阔叶小林丛 (多团错落)
+  // 右半: 阔叶一排 4 株 (团冠 + 细干, 株间留空)
   {
     const base = 124;
-    const trees = [[146, 60, 22], [172, 76, 26], [200, 56, 22], [224, 70, 24], [186, 40, 20], [238, 84, 18]];
+    const trees = [[146, 58, 12.5], [174, 84, 14], [202, 54, 12], [231, 78, 13.5]];
     for (const [cx, hh, r] of trees) {
-      g.fillStyle = '#7d6a52'; g.fillRect(cx - 2.5, base - 22, 5, 22);
-      const blobs = [[0, base - 26 - hh * 0.45, r], [-r * 0.5, base - 24 - hh * 0.3, r * 0.8], [r * 0.5, base - 24 - hh * 0.32, r * 0.78]];
+      g.fillStyle = '#7d6a52'; g.fillRect(cx - 2, base - 24, 4, 24);
+      const cy = base - 26 - hh * 0.52;
+      const blobs = [[0, cy, r], [-r * 0.55, cy + r * 0.45, r * 0.78], [r * 0.55, cy + r * 0.42, r * 0.76], [0, cy - r * 0.55, r * 0.7]];
       for (const [dx, dy, rr] of blobs) {
         const gr = g.createRadialGradient(cx + dx - rr * 0.35, dy - rr * 0.35, rr * 0.15, cx + dx, dy, rr);
-        gr.addColorStop(0, '#f7f9ee'); gr.addColorStop(0.55, '#cfd9bc'); gr.addColorStop(1, '#7a8a64');
+        gr.addColorStop(0, '#f7f9ee'); gr.addColorStop(0.6, '#cfd9bc'); gr.addColorStop(1, '#7d8c66');
         g.fillStyle = gr; g.beginPath(); g.arc(cx + dx, dy, rr, 0, Math.PI * 2); g.fill();
       }
     }
@@ -560,9 +561,9 @@ export class ForestV2 {
       if (this.used[k] >= CAPS[k]) return;
       const s = (1.05 + r3 * 1.72) * TREE_SC;
       const h = H_UNIT[kind] * s * 1.05;
-      // 林丛卡片: 宽度覆盖整格冠层 (随林密增大), 与实树冠层覆盖率衔接 → 1.6km 带界无稀疏弧
+      // 树列卡片 (图集内 4 株一排): 宽度=4 株的间距×树高比例, 随林密略增; 与实树冠层衔接
       const densK = Math.sqrt(clamp(cell.dens, 0, 1));
-      const w = h * (1.35 + 1.35 * densK) * (kind === 3 ? 0.88 : kind === 4 ? 1.25 : 1.0);
+      const w = h * 2.6 * (0.72 + 0.28 * densK) * (kind === 3 ? 0.9 : kind === 4 ? 1.2 : 1.0);
       vP.copy(U).multiplyScalar(R + cell.h - 0.4);
       vP.addScaledVector(E, (r4 - 0.5) * CELL_M * 0.30).addScaledVector(Nv, (r1 - 0.5) * CELL_M * 0.30);
       qY.setFromAxisAngle(yAxis, r2 * 6.2832); qT.multiplyQuaternions(qB, qY);
