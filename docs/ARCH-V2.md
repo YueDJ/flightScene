@@ -339,3 +339,30 @@
 - **场景包分包**：新增 `src/v2/packregistry.js` —— `import.meta.glob([...5 个场景模块])`（Vite 转成每个模块一个懒加载 chunk）；原生静态服（python http.server）下 `import.meta.glob` 不存在 → try/catch 置 null，`SceneManager` 回退到清单 URL 的 `import(/* @vite-ignore */ ...)`，**三通道都能跑**：原生 python、Vite dev、dist 静态。
 - 构建产物（v2-M9 实测）：`index.html` 13KB(gz 4.2) · `assets/index-*.js` 159KB(gz 63) · `assets/three-*.js` 490KB(gz 122) · 场景包懒加载 chunk（airstrip 4.3 / settlements 2.7 / landmarks 10.7 / riveroverlay 4.6 / roadoverlay 3.2 KB）· `assets/tileworker-*.js` 35KB · `world/` 0.98MB（图片已压缩）。**dist 总计 1.62MB；首屏 JS gzip ≈ 190KB**（原先 three 1.33MB 未压缩 + 全部源码裸传）。
 - 验证：`npx vite build` 495ms；dist 用 `python -m http.server` 托管后全流程冒烟（轨道 41 标记 → V 飞行 → 场景 5/5 → T 切档 → V 回轨道）0 报错、树数/瓦片与 dev 一致；Vite dev（`npx vite`）与原生静态服同样通过。
+
+### M11 — 水体系统：海洋水深着色 + 内陆河流/湖泊（2027-01-02, BUILD v2-M14 系列）
+- **水深烘焙**：`tools/v2/bake_planet.mjs` 新增输出 `world/v2/planet_bathy.jpg`（199KB，grayscale：海洋 `sqrt(depth/4500)`，陆地=255）。用途：海洋片元按水深做浅滩→深海色带与岸线浪花。
+- **海洋着色器重写**（`main.js OCEAN_FRAG`）：采样 `uBathy` 得水深；2 层 detail 噪声有限差分求波浪坡度 → 扰动法线 → 菲涅尔天空反射 + 宽/窄太阳高光 + 浅水散射（碧绿青玉）+ 极浅沙底 + 岸线浪花带（随波起伏）；距离淡出波浪防远处闪烁；与地形同式雾 + ACES。
+- **内陆水体新包** `src/v2/water.js`（`scenes.json` id=`water`，取代旧 `rivers` 包，`enabled:false` 保留旧包）：
+  - 河流：沿 worldgen 河道折线 **1.2km 重采样**（旧 36km 站距弦线下沉 13m 会穿地形！）后的贴水 ribbon，每站带 `aDepth`（河槽深）/`aFlow`（沿流切向）/`aRapid`（纵坡急流度）/`aHalfW`；片元 3 层沿流平移噪声法线 + 深度色（浅青玉→深墨蓝）+ 菲涅尔天空反射 + 高光 + 急流/岸线白沫 + 岸线 alpha 渐隐；logdepth/ACES/雾与 v2 同管线。
+  - 湖泊：6 个湖按椭圆湖盆生成水面网格（水位 `lk.level`），微风米制涟漪 + 菲涅尔 + 岸线淡出；`aSize` 传湖半径使涟漪为米制尺度。
+  - 顶点规模：河流 ~8 万顶点（17 条，STEP 1.2km），湖 6×729 顶点；全部走 `sync` 每帧同步 uTime/太阳/天空/雾/曝光。
+- **瓦片压水**：`tilegen.js` 先 `world.sample` 后建顶点，湿区顶点若高于 `water-1.6m` 则压低（湖/河床宁低不高）；`riverView` 扩展字段（sunCol/fog/exp/vh）。
+- 实测：河面平滑（无穿水三角）、湖面波纹/倒影正常、60fps、0 报错。
+
+### M12 — 地形材质去“白模”：多尺度细节 + 沙滩 + 层理 + 微法线 + 云影
+- **根因**：M6 的地表贴图只用了 S=520/1900（瓦片 77km/21km 级别）→ 近景完全是平滑渐变色；改成四尺度：S=520/1900/33000(≈1.2km)/150000(≈267m，近景淡出 `nearK=1-smoothstep(520,2400,camD)`)，草/干土/岩/雪各自叠近景层。
+- **新增**：沙滩/湿沙带（低海拔 `beachK` + soil 分支）；岩石沉积层理条带（`strata=sin(alt*0.028+噪声)` 冷暖/明暗）；微地形法线（`uDetail.g` 有限差分 × `mix(0.55,2.2,max(rockK,snowK*0.5))` × nearK）；云影（`uCloudT` 与天空同源噪声 2 次采样，`smoothstep(0.46,0.70)` 压太阳直射最多 42%，地形与森林同步）；`env.uTime` 与 `skyUni.uTime` 共对象。
+- **坑**：GLSL `mix(vec3, float, float)` 无重载 → 必须 `vec3(...)` 包裹。
+
+### M13 — 森林加密 + 巨木尺度 + 巨石（2027-01-02）
+- `forest.js`：`BANDS` 重排为 0–700m 子格 16.7m（sub4，实树郁闭）、700–2400m 33m（sub2）、2400–6800m 远景卡片（st1 k.88）、6800–14000m 远景卡片（st2 k.92）；`CAPS=[9000,9500,5500,3000,3400,12000,12000]`；密度式 `bk*(0.17+0.83*sstep(0.37,0.59,wood))`、fert 保底 `(0.46+0.56*wood)`、BIOME_K 上调（草 .74/草甸 .56/灌 .52/稀树 .50/苔原 .42）。
+- **TREE_SC=1.8 / IMP_SC=1.6**：实树放大到 ~12–32m（史前巨木），远处卡片同步，16.7m 网格近郁闭；秋色降饱和（枫 `+0.68/-0.04/-0.36`，桦 `+0.44/+0.05/-0.30`）。
+- **巨石** kind=4：扰动二十面体（20 三角，灰岩压扁），`_makeCell` 给 `rock` 概率（岩 0.85/雪 .40/苔原 .30/荒漠灌丛 .28/草 .15/林 .065…），各子格先判巨石再判树；cap 3400；投影/遮挡同树。
+- 实测（SwiftShader 960×540 dpr.9）：密林 780k–1.05M 三角、draw ~114–120、60fps、0 报错，林冠/阴影明显密实。
+
+### M14 — 自然景观包：地热蒸汽 + 鸟群，聚落/乡道暂隐（2027-01-02, BUILD v2-M14）
+- 清单：`water`(5)/`steam`(6)/`birds`(7)/`airstrips`(10)/`landmarks`(30)；`settlements`/`roads` 标 `enabled:false`（SceneManager 过滤）—— 当前定位「未被开发的星球」，等需要时把开关改回即可。
+- `src/v2/steam.js`：caldera 奇观（炎渊彩池）上空 420 粒子 GPU 蒸汽（Points，`gl_PointSize` 用 `projectionMatrix[1][1]*uVH` 视口换算，logdepth，颜色随太阳/天空）。
+- `src/v2/birds.js`：InstancedMesh 鸟群（奇观 + 大湖 + 6 处林地，每个地点 3 群 ×11 只），顶点着色器内绕中心盘旋 + 振翅，0 CPU 动画。
+- `riverView.vhU` 每帧写视口高供粒子尺寸换算；`packregistry.js` 扩为路径归一化匹配（支持 `src/v2/*` 新包，Vite 构建自动分包）。

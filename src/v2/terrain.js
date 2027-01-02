@@ -31,8 +31,10 @@ const T_FRAG = `
 #include <packing>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uHemiCol, uFogCol;
-uniform float uFogNear, uFogFar, uExposure, uPlanetR;
+uniform float uFogNear, uFogFar, uExposure, uPlanetR, uTime;
 uniform sampler2D uTM, uTG, uTD, uTR, uTS;   // macro / grass / dry soil / rock / snow
+uniform sampler2D uDetail;                    // 128² 噪声 (r 低频 / g 中频 / b 高频)
+uniform sampler2D uCloudT;                    // 云噪声 (云影)
 uniform sampler2D uShMap; uniform mat4 uShMat; uniform vec2 uShSize; uniform float uShOn, uShBias;
 varying vec3 vCol;
 varying vec3 vN;
@@ -63,9 +65,12 @@ void main() {
   float upDot = clamp(dot(n, up), 0.0, 1.0);
   float slope = 1.0 - upDot;
   float alt = length(vW) - uPlanetR;
+  float camD = distance(vW, cameraPosition);
+  float nearK = 1.0 - smoothstep(520.0, 2400.0, camD);     // 近景细节层淡出
   vec3 alb = vCol;
   float veg = smoothstep(0.006, 0.045, alb.g - alb.r);   // 由顶点色判植被 (evergreen 区 vs 干旱/岩石区)
-  // 球面平铺坐标 (整数倍平铺 → 经度 ±180 无缝)
+  // 球面平铺坐标 (整数倍平铺 → 经度 ±180 无缝): 1 单位 = 全行星周长
+  //   S=520 → ~77km 瓦片, S=1900 → ~21km, S=33000 → ~1.2km, S=150000 → ~267m
   vec2 duv = vec2(atan(up.x, up.z) * 0.15915494 + 0.5, 0.5 + asin(clamp(up.y, -1.0, 1.0)) * 0.31830989);
   // ① 宏观变化 (macro variation): 大尺度明暗 + 冷暖色相漂移 → 打散"整片纯绿"
   vec4 mc1 = texture2D(uTM, duv * vec2(5.0, 2.5));
@@ -74,55 +79,106 @@ void main() {
   alb = mix(alb, alb * vec3(1.13, 1.04, 0.78), clamp((mc1.g - 0.46) * 2.4, 0.0, 0.60));  // 暖黄草带/干草坡
   alb = mix(alb, alb * vec3(0.85, 0.97, 0.92), clamp((0.46 - mc1.g) * 2.4, 0.0, 0.55));  // 冷深绿湿地
   alb = mix(alb, alb * vec3(0.95, 0.98, 0.92), clamp((mc2.g - 0.52) * 2.0, 0.0, 0.35));  // 细碎明暗
-  // ② 草地细节: 双尺度乘法细节 (中频团块 × 高频纤维)
+  // ② 草地细节: 三尺度乘法细节 (77km 团块 × 21km 纤维 × 1.2km 斑块 × 近景 267m 草簇)
   if (veg > 0.01) {
     vec3 g1 = texture2D(uTG, duv * vec2(520.0, 260.0)).rgb;
     vec3 g2 = texture2D(uTG, duv * vec2(1900.0, 950.0) + 0.37).rgb;
+    vec3 g3 = texture2D(uTG, duv * vec2(33000.0, 16500.0) + 0.19).rgb;
     vec3 gd = g1 * 1.30 * (0.62 + 0.72 * g2);
+    gd *= 0.46 + 0.68 * g3;
+    if (nearK > 0.01) {
+      vec3 g4 = texture2D(uTG, duv * vec2(150000.0, 75000.0) + 0.11).rgb;
+      gd *= mix(vec3(1.0), 0.52 + 0.62 * g4, nearK);
+    }
     alb = mix(alb, alb * gd, veg);
   }
-  // ③ 权重: 岩石(陡坡) / 雪(高海拔缓坡) / 干土(非植被区)
+  // ③ 权重: 岩石(陡坡) / 雪(高海拔缓坡) / 沙滩(近海低地) / 干土(非植被区)
   float rockK = smoothstep(0.15, 0.40, slope + (mc2.b - 0.5) * 0.11);
-  // 雪线随纬度: 与 worldgen 温度模型同式 (temp0=28-56*(alat/90)^2.3, 直减率 0.0058/m)
-  //  赤道≈4830m · 45°≈2870m · 60°≈1020m · ≥64° 海平面 → 中纬度山地不再整片变白
+  // 雪线随纬度: 与 worldgen 温度模型同式
   float alat = abs(asin(clamp(up.y, -1.0, 1.0))) * 57.29578;
   float temp0 = 28.0 - 56.0 * pow(alat / 90.0, 2.3);
   float snowLine = temp0 / 0.0058;
   float snowK = smoothstep(snowLine - 420.0, snowLine + 240.0, alt + (mc1.a - 0.5) * 380.0 + (mc2.a - 0.5) * 160.0) * (1.0 - smoothstep(0.34, 0.60, slope));
   rockK *= 1.0 - snowK * 0.85;
-  float soilK = (1.0 - veg) * (1.0 - rockK) * (1.0 - snowK) * smoothstep(0.02, 0.16, alb.r - alb.b * 0.55 + 0.05);
+  // 海岸: 低海拔 + 暖亮反照率 → 沙滩/砂砾 (湿沙带更深更饱和)
+  float beachK = (1.0 - smoothstep(2.5, 11.0, alt + (mc1.r - 0.5) * 4.0)) * smoothstep(0.02, 0.14, alb.r - alb.b * 0.9 + 0.02);
+  float soilK = max((1.0 - veg) * (1.0 - rockK) * (1.0 - snowK) * smoothstep(0.02, 0.16, alb.r - alb.b * 0.55 + 0.05), 0.0);
   // ④ 干土/砂砾材质 (绝对色, 保留生境色相)
-  if (soilK > 0.01) {
+  if (soilK > 0.01 || beachK > 0.01) {
     vec3 d1 = texture2D(uTD, duv * vec2(430.0, 215.0)).rgb;
     vec3 d2 = texture2D(uTD, duv * vec2(1500.0, 750.0) + 0.23).rgb;
+    vec3 d3 = texture2D(uTD, duv * vec2(33000.0, 16500.0) + 0.41).rgb;
     vec3 dryC = d1 * (0.60 + 0.62 * d2.r);
+    dryC *= 0.62 + 0.72 * d3.r;
+    if (nearK > 0.01) {
+      vec3 d4 = texture2D(uTD, duv * vec2(140000.0, 70000.0) + 0.53).rgb;
+      dryC *= mix(vec3(1.0), vec3(0.62 + 0.62 * d4.r), nearK);
+    }
     vec3 tint = alb / max(max(alb.r, max(alb.g, alb.b)), 0.05);
     dryC *= clamp(mix(vec3(1.0), tint * 1.15, 0.55), 0.4, 1.5);
     alb = mix(alb, dryC, soilK * 0.82);
+    // 沙滩: 浅色细沙 + 潮线湿沙
+    vec3 sandC = vec3(0.72, 0.66, 0.52) * (0.70 + 0.42 * d3.r) * (0.86 + 0.26 * d2.r);
+    float wetK = 1.0 - smoothstep(0.6, 2.6, alt);
+    sandC *= mix(1.0, 0.62, wetK);
+    alb = mix(alb, sandC, beachK * 0.86);
   }
-  // ⑤ 岩石层理材质 (双尺度 + 亮部先露头的高度式混合)
+  // ⑤ 岩石层理材质 (三尺度 + 高度式混合 + 沉积层理冷暖条带)
   if (rockK > 0.01) {
     vec3 r1 = texture2D(uTR, duv * vec2(340.0, 170.0)).rgb;
     vec3 r2 = texture2D(uTR, duv * vec2(1100.0, 550.0) + 0.41).rgb;
+    vec3 r3 = texture2D(uTR, duv * vec2(30000.0, 15000.0) + 0.17).rgb;
     vec3 rockC = r1 * (0.52 + 0.58 * r2.r);
+    rockC *= 0.50 + 0.78 * dot(r3, vec3(0.333));
     rockC *= 0.80 + 0.24 * mc2.g;
+    // 沉积层理: 随海拔起伏的冷暖/明暗条带 (被中尺度噪声扰动 → 非等高线)
+    float strata = 0.5 + 0.5 * sin(alt * 0.028 + (r3.r - 0.5) * 9.0 + (mc1.r - 0.5) * 6.0);
+    rockC *= mix(vec3(0.88, 0.85, 0.82), vec3(1.07, 1.02, 0.95), strata);
+    if (nearK > 0.01) {
+      vec3 r4 = texture2D(uTR, duv * vec2(140000.0, 70000.0) + 0.23).rgb;
+      rockC *= mix(vec3(1.0), vec3(0.55 + 0.82 * dot(r4, vec3(0.333))), nearK);
+    }
     float hb = clamp(rockK * (0.62 + 0.86 * r1.r), 0.0, 1.0);
     alb = mix(alb, rockC, hb * 0.93);
   }
-  // ⑥ 雪面材质 (双尺度 + 细晶粒)
+  // ⑥ 雪面材质 (三尺度 + 细晶粒)
   if (snowK > 0.01) {
     vec3 s1 = texture2D(uTS, duv * vec2(520.0, 260.0)).rgb;
     vec3 s2 = texture2D(uTS, duv * vec2(1700.0, 850.0) + 0.13).rgb;
+    vec3 s3 = texture2D(uTS, duv * vec2(40000.0, 20000.0) + 0.27).rgb;
     vec3 snowC = s1 * (0.84 + 0.26 * s2.g);
+    snowC *= 0.72 + 0.46 * s3.b;
+    if (nearK > 0.01) {
+      vec3 s4 = texture2D(uTS, duv * vec2(150000.0, 75000.0) + 0.31).rgb;
+      snowC *= mix(vec3(1.0), vec3(0.74 + 0.42 * s4.g), nearK);
+    }
     alb = mix(alb, snowC, snowK * 0.95);
   }
-  // ⑦ 光照 (太阳直射 + 半球环境 + 空气透视 + ACES)
+  // ⑦ 微地形法线 (中频噪声梯度, 近景淡出; 岩面更粗, 草雪较柔) → 打碎"塑料光滑"
+  vec3 east = normalize(vec3(1.0, 0.0, 0.0) - up * up.x + vec3(0.0, 0.0, 1e-5));
+  vec3 north = normalize(cross(up, east));
+  if (nearK > 0.01) {
+    vec2 q = duv * vec2(260000.0, 130000.0);
+    float e1 = 0.0016;
+    float hC = texture2D(uDetail, q).g;
+    float hX = texture2D(uDetail, q + vec2(e1, 0.0)).g;
+    float hY = texture2D(uDetail, q + vec2(0.0, e1)).g;
+    vec2 gr = vec2(hX - hC, hY - hC) / e1;
+    float bumpW = mix(0.55, 2.2, max(rockK, snowK * 0.5)) * nearK;
+    n = normalize(n + (east * gr.x + north * gr.y) * 0.0032 * bumpW);
+  }
+  // ⑧ 光照 (太阳直射 × 阴影 × 云影 + 半球环境 + 空气透视 + ACES)
   float ndl = max(dot(n, uSunDir), 0.0);
   vec3 amb = uHemiCol * (0.62 + 0.38 * up.y);
   float sh = v2shadow(vW, up, ndl);
+  // 云影: 与天空云同源噪声, 缓慢漂移的大片云影压暗直射光
+  float cshN = texture2D(uCloudT, duv * vec2(42.0, 21.0) + vec2(uTime * 0.0011, uTime * 0.0004)).r;
+  float cshN2 = texture2D(uCloudT, duv * vec2(104.0, 52.0) - vec2(uTime * 0.0017, 0.0)).g;
+  float cloudK = smoothstep(0.46, 0.70, cshN * 0.64 + cshN2 * 0.36);
+  sh *= 1.0 - 0.42 * cloudK;
   vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.60) * sh + amb);
   lit = v2aces(lit * uExposure);
-  float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
+  float ff = smoothstep(uFogNear, uFogFar, camD);
   lit = mix(lit, uFogCol, ff);
   gl_FragColor = vec4(lit, 1.0);
 }`;

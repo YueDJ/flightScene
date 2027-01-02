@@ -95,7 +95,23 @@ export function createTileGen(cfg, seg = V2_SEG) {
     const col = new Float32Array(totV * 3);
     let hMax = -1e9, hMin = 1e9;
     const cdir = [cwx, cwy, cwz];
-    // 内顶点
+    // 内顶点: 先采样世界 (含水体), 把河/湖湿区顶点压到水面以下 1.6m → 粗网格插值不再穿出水面
+    const nV2 = N * N;
+    const sCol = new Float32Array(nV2 * 3);
+    const sLand = new Uint8Array(nV2);
+    for (let j = 0; j <= seg; j++) {
+      for (let i = 0; i <= seg; i++) {
+        const g = (j + 1) * G + (i + 1);
+        const k = j * N + i;
+        const sm = world.sample(gLat[g], gLon[g]);
+        if (sm.land && sm.water === sm.water) {
+          const lim = sm.water - 1.6;
+          if (gh[g] > lim) gh[g] = lim;
+        }
+        sLand[k] = sm.land ? 1 : 0;
+        sCol[k * 3] = sm.r; sCol[k * 3 + 1] = sm.g; sCol[k * 3 + 2] = sm.b;
+      }
+    }
     for (let j = 0; j <= seg; j++) {
       for (let i = 0; i <= seg; i++) {
         const g = (j + 1) * G + (i + 1);
@@ -116,16 +132,14 @@ export function createTileGen(cfg, seg = V2_SEG) {
         let nx = ry * uz - rz * uy, ny = rz * ux - rx * uz, nz = rx * uy - ry * ux;
         const nl = Math.hypot(nx, ny, nz) || 1;
         nor[k * 3] = nx / nl; nor[k * 3 + 1] = ny / nl; nor[k * 3 + 2] = nz / nl;
-        // 颜色: world.sample (含群系混合色 + 奇观/峰林着色); 做与 M41 等效的线性化+抬升
-        const s = world.sample(gLat[g], gLon[g]);
-        let cr = Math.pow(Math.pow(Math.max(0, s.r), 2.2), 0.85);
-        let cg = Math.pow(Math.pow(Math.max(0, s.g), 2.2), 0.85);
-        let cb = Math.pow(Math.pow(Math.max(0, s.b), 2.2), 0.85);
-        // 轻微去饱和 (与 M41 最终 desat 一致的观感)
+        let cr = Math.pow(Math.pow(Math.max(0, sCol[k * 3]), 2.2), 0.85);
+        let cg = Math.pow(Math.pow(Math.max(0, sCol[k * 3 + 1]), 2.2), 0.85);
+        let cb = Math.pow(Math.pow(Math.max(0, sCol[k * 3 + 2]), 2.2), 0.85);
+        // 轻微去饱和
         const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
         cr = lum + (cr - lum) * 0.93; cg = lum + (cg - lum) * 0.93; cb = lum + (cb - lum) * 0.93;
-        // 林下深色 (与 forest/twForest 同式): 树下地面更暗更冷 → 森林有"林地板"层次, 远处林斑也更沉
-        if (s.land) {
+        // 林下深色 (与 forest/twForest 同式)
+        if (sLand[k]) {
           const wc = twWood(wx, wy, wz);
           const fk = 1 - 0.19 * wc;
           cr *= fk * (1 - 0.03 * wc); cg *= fk; cb *= fk * (1 + 0.04 * wc);

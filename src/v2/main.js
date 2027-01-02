@@ -13,7 +13,7 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M10';
+const BUILD = 'v2-M14';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 // 画质档 (T 切换): dpr 上限 / 地形像素误差阈值 / 树密度 / 动态分辨率下限 / 近场阴影
 const QUALITY = {
@@ -216,28 +216,59 @@ const OCEAN_FRAG = `#include <common>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uZen, uHor, uFogCol, uDeep, uShallow;
 uniform float uFogNear, uFogFar, uTime;
-uniform sampler2D uDetail;
+uniform sampler2D uDetail, uBathy;
 varying vec3 vW;
+vec3 o3aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+// 波浪高度梯度 (detail 贴图有限差分, 2 个尺度)
+vec2 o3wave(vec2 uv, float sc, float sp, vec2 dir, float eps) {
+  vec2 p = uv * sc + dir * uTime * sp;
+  float h0 = texture2D(uDetail, p).g;
+  float hx = texture2D(uDetail, p + vec2(eps, 0.0)).g;
+  float hy = texture2D(uDetail, p + vec2(0.0, eps)).g;
+  return vec2(hx - h0, hy - h0) / eps;
+}
 void main() {
   #include <logdepthbuf_fragment>
   vec3 N = normalize(vW);
   vec3 V = normalize(cameraPosition - vW);
-  float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
-  vec3 R = reflect(-V, N);
-  // 海面细波: 共享 detail 贴图滚动调高光破碎 (2 次采样)
-  vec2 quv = vec2(atan(vW.x, vW.z) * 0.15915494, asin(clamp(vW.y, -1.0, 1.0)) * 0.31830989);
-  float w1 = texture2D(uDetail, quv * 900.0 + vec2(uTime * 0.004, uTime * 0.002)).g - 0.5;
-  float w2 = texture2D(uDetail, quv * 2300.0 - vec2(uTime * 0.006, 0.0)).g - 0.5;
-  vec3 Nw = normalize(N + vec3(w1, 0.0, w2) * 0.035);
-  vec3 Rw = reflect(-V, Nw);
-  float sd0 = max(dot(Rw, uSunDir), 0.0);
-  float spec = pow(sd0, 220.0) * 2.0 + pow(sd0, 34.0) * 0.16 * (0.5 + w1 + 0.5);
-  float ry = clamp(dot(R, N), 0.0, 1.0);
-  vec3 skyRef = mix(uHor, uZen, pow(ry, 0.6));
-  vec3 col = mix(uDeep, uShallow, 0.15) * 0.55;
-  col = mix(col, skyRef, clamp(0.10 + 0.86 * fres, 0.0, 0.95));
-  col += uSunCol * spec;
-  float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
+  float lon = atan(vW.x, vW.z);
+  vec2 quv = vec2(lon * 0.15915494 + 0.5, 0.5 + asin(clamp(N.y, -1.0, 1.0)) * 0.31830989);
+  // M11 水深 (烘焙: 0 深海 → 1 陆地, sqrt 拉伸): 浅滩碧绿 / 深海墨蓝 / 岸线浪花
+  float bz = texture2D(uBathy, quv).r;
+  float depthM = 4500.0 * bz * bz;
+  float dist = distance(vW, cameraPosition);
+  float wfade = 1.0 / (1.0 + dist * 0.00035);
+  // 切平面基 (东/北)
+  vec3 east = normalize(vec3(cos(lon), 0.0, -sin(lon)));
+  vec3 north = normalize(cross(N, east));
+  vec2 g = o3wave(quv * vec2(360.0, 180.0), 1.0, 0.010, vec2(0.6, 0.3), 0.004) * 0.035
+         + o3wave(quv * vec2(900.0, 450.0), 1.0, 0.022, vec2(-0.4, 0.7), 0.004) * 0.018
+         + o3wave(quv * vec2(2100.0, 1050.0), 1.0, 0.045, vec2(0.8, -0.2), 0.006) * 0.010;
+  g *= wfade;
+  vec3 Nw = normalize(N + east * g.x + north * g.y);
+  float cosV = max(dot(Nw, V), 0.0);
+  float fres = 0.02 + 0.98 * pow(1.0 - cosV, 5.0);
+  vec3 R = reflect(-V, Nw);
+  float ry = clamp(dot(R, N) * 0.5 + 0.5, 0.0, 1.0);
+  vec3 skyRef = mix(uHor, uZen, pow(ry, 0.55));
+  // 水体颜色: 深水吸收 + 浅滩散射 (碧绿/青玉) + 极浅沙底
+  float shK = exp(-depthM / 420.0);
+  float vshK = 1.0 - smoothstep(0.0, 0.085, bz);
+  vec3 body = mix(uDeep, uShallow, clamp(shK * 0.9 + vshK * 0.9, 0.0, 1.0));
+  body = mix(body, vec3(0.30, 0.56, 0.52), vshK * 0.55);
+  vec3 lit = body * (uSunCol * 0.55 + uZen * 0.45 + uHor * 0.25);
+  vec3 col = mix(lit, skyRef, clamp(0.06 + 0.94 * fres, 0.0, 0.93));
+  // 太阳高光 (宽光带 + 细碎闪光, 受波浪坡度调制)
+  float sd0 = max(dot(R, uSunDir), 0.0);
+  float spec = pow(sd0, 420.0) * 3.2 + pow(sd0, 60.0) * 0.22 + pow(sd0, 12.0) * 0.05;
+  col += uSunCol * spec * (0.55 + 1.6 * length(g));
+  // 岸线浪花: 极浅处随波浪起伏的白沫带
+  float surfN = texture2D(uDetail, quv * vec2(1400.0, 700.0) + vec2(uTime * 0.02, 0.0)).g;
+  float foamBand = (1.0 - smoothstep(0.0, 0.055, bz));
+  float foam = smoothstep(0.55, 0.85, foamBand * 1.5 + (surfN - 0.5) * 0.9 - 0.45) * 0.85;
+  col = mix(col, vec3(0.90, 0.94, 0.96) * (uSunCol * 0.72 + uHor * 0.42), foam);
+  // 空气透视 (与地形同式) + ACES
+  float ff = smoothstep(uFogNear, uFogFar, dist);
   col = mix(col, uFogCol, ff);
   gl_FragColor = vec4(col, 1.0);
 }`;
@@ -329,6 +360,11 @@ async function boot() {
   albedo.generateMipmaps = true; albedo.colorSpace = THREE.NoColorSpace; albedo.anisotropy = 4;
   height.wrapS = THREE.RepeatWrapping; height.wrapT = THREE.ClampToEdgeWrapping;
   height.minFilter = THREE.LinearFilter; height.magFilter = THREE.LinearFilter; height.generateMipmaps = false;
+  // M11 海洋水深烘焙图 (js 解码; 0 深海 → 1 陆地)
+  const bathy = await loadTex('./world/v2/' + (meta.bathy || 'planet_bathy.jpg'));
+  bathy.wrapS = THREE.RepeatWrapping; bathy.wrapT = THREE.ClampToEdgeWrapping;
+  bathy.minFilter = THREE.LinearMipmapLinearFilter; bathy.magFilter = THREE.LinearFilter;
+  bathy.generateMipmaps = true; bathy.colorSpace = THREE.NoColorSpace; bathy.anisotropy = 4;
 
   /* ================= 轨道行星 (M0) ================= */
   const sunOrb = latLonDir(10, -62, new THREE.Vector3()).normalize();
@@ -396,6 +432,8 @@ async function boot() {
     // M9 阴影: three 渲深度到 RGBA 贴图, 地形/森林自定义着色器手动采样
     uShMap: { value: shDummy }, uShMat: { value: new THREE.Matrix4() },
     uShSize: { value: new THREE.Vector2(SH_SIZE, SH_SIZE) }, uShOn: { value: 0 }, uShBias: { value: 0.00040 },
+    // M12: 云影与微地形 (地形/森林共用)
+    uCloudT: { value: cloudTex }, uTime: { value: 0 },
   };
   // 地表材质贴图 (tools/v2/bake_tex.mjs 烘焙; ~300KB): 草/干土/岩/雪 + macro 变化
   const loadRep = async (url) => {
@@ -413,7 +451,7 @@ async function boot() {
     loadRep('./world/v2/tex/snow.jpg'), loadRep('./world/v2/tex/macro.png'),
   ]);
   env.uTG = { value: texG }; env.uTD = { value: texD }; env.uTR = { value: texR }; env.uTS = { value: texS }; env.uTM = { value: texM };
-  const dataBytes = albedo.bytes + height.bytes + texG.bytes + texD.bytes + texR.bytes + texS.bytes + texM.bytes;
+  const dataBytes = albedo.bytes + height.bytes + bathy.bytes + texG.bytes + texD.bytes + texR.bytes + texS.bytes + texM.bytes;
   const skyUni = {
     uZen: { value: new THREE.Color(0.15, 0.31, 0.62) }, uHor: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uUp: { value: new THREE.Vector3(0, 1, 0) },
@@ -422,13 +460,14 @@ async function boot() {
   const sky = new THREE.Mesh(new THREE.SphereGeometry(400000, 24, 12), new THREE.ShaderMaterial({
     uniforms: skyUni, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, side: THREE.BackSide, depthWrite: false, depthTest: true, fog: false,
   }));
+  env.uTime = skyUni.uTime;   // 地形/森林着色器时间与天空同源
   sky.renderOrder = 2000; sky.frustumCulled = false; sky.visible = false;
   scene.add(sky);
 
   const oceanUni = {
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uZen: skyUni.uZen, uHor: skyUni.uHor, uFogCol: env.uFogCol,
-    uFogNear: env.uFogNear, uFogFar: env.uFogFar, uTime: skyUni.uTime, uDetail: { value: detailTex },
-    uDeep: { value: new THREE.Color(0.03, 0.10, 0.19) }, uShallow: { value: new THREE.Color(0.08, 0.26, 0.32) },
+    uFogNear: env.uFogNear, uFogFar: env.uFogFar, uTime: skyUni.uTime, uDetail: { value: detailTex }, uBathy: { value: bathy },
+    uDeep: { value: new THREE.Color(0.010, 0.050, 0.115) }, uShallow: { value: new THREE.Color(0.035, 0.19, 0.24) },
   };
   const ocean = new THREE.Mesh(new THREE.SphereGeometry(R, 96, 48), new THREE.ShaderMaterial({
     uniforms: oceanUni, vertexShader: OCEAN_VERT, fragmentShader: OCEAN_FRAG, fog: false,
@@ -457,12 +496,15 @@ async function boot() {
 
   /* ================= 场景物件包 (清单驱动 world/v2/scenes.json: 动态 import + 空闲分帧构建) ================= */
   const airportsList = cfg.airports || [];
+  const riverView = {
+    timeU: skyUni.uTime, sunDirU: env.uSunDir, domeMat: { uniforms: { uSun: env.uSunCol } },
+    skyZenU: skyUni.uZen, skyHorU: skyUni.uHor, sunColU: env.uSunCol,
+    fogColU: env.uFogCol, fogNearU: env.uFogNear, fogFarU: env.uFogFar, expU: env.uExposure,
+    vhU: { value: window.innerHeight },
+  };
   const scenes = new SceneManager({
     scene,
-    ctx: {
-      world, airports: airportsList, cfg,
-      riverView: { timeU: skyUni.uTime, sunDirU: env.uSunDir, domeMat: { uniforms: { uSun: env.uSunCol } }, skyZenU: skyUni.uZen, skyHorU: skyUni.uHor },
-    },
+    ctx: { world, airports: airportsList, cfg, riverView },
     manifestUrl: './world/v2/scenes.json',
   });
   await scenes.loadManifest();
@@ -992,6 +1034,7 @@ async function boot() {
       updateOrbitMarks();
       if (mode === 'orbit') renderer.render(scene, camera);
     } else if (uiPaused) {
+      riverView.vhU.value = renderer.domElement.height;
       scenes.update();
       renderer.render(scene, camera);
     } else if (mode === 'fly' && uiPaused) {
@@ -1008,6 +1051,7 @@ async function boot() {
       skyUni.uTime.value = now * 0.001;
       terrain.update(camera, renderer.domElement.height);
       forest.update(camera, forestForce); forestForce = false;
+      riverView.vhU.value = renderer.domElement.height;
       scenes.update();
       hdgDeg = (((-S.heading * RAD) % 360) + 360) % 360;
       if (discover) discover.update(dt, S.n, hdgDeg, S.alt, 'fly');

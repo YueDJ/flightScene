@@ -23,6 +23,7 @@ const R = world.radiusKm || 6371;
 const HMAX = 6000;              // 归一化上限 (m) —— 超过 6000m 的雪峰 clamp
 const rgb = Buffer.alloc(W * H * 3);
 const hgt = Buffer.alloc(W * H);
+const bat = Buffer.alloc(W * H);   // M11 海洋深度图 (近岸浅→深海黑, sqrt 拉伸)
 
 for (let j = 0; j < H; j++) {
   const lat = 90 - ((j + 0.5) / H) * 180;
@@ -36,6 +37,8 @@ for (let j = 0; j < H; j++) {
     // 高程: 海面以下归一为 0 (海水面是平的; 深海深度留给海洋着色)
     const hh = s.land ? Math.max(0, s.h) : 0;
     hgt[j * W + i] = Math.max(0, Math.min(255, Math.round((hh / HMAX) * 255)));
+    // 水深: 陆地=255 (任意非零), 海洋按 sqrt(depth/4500) 归一 (浅滩细节更多)
+    bat[j * W + i] = s.land ? 255 : Math.max(0, Math.min(255, Math.round(255 * Math.sqrt(Math.min(1, (s.depth || 0) / 4500)))));
   }
   if ((j & 63) === 0) process.stdout.write(`\r行 ${j}/${H}`);
 }
@@ -43,8 +46,10 @@ process.stdout.write('\n');
 fs.mkdirSync(OUT, { recursive: true });
 const rawRgb = path.join(OUT, '_tmp_albedo.raw');
 const rawH = path.join(OUT, '_tmp_height.raw');
+const rawB = path.join(OUT, '_tmp_bathy.raw');
 fs.writeFileSync(rawRgb, rgb);
 fs.writeFileSync(rawH, hgt);
+fs.writeFileSync(rawB, bat);
 
 // 用 Python PIL 编码 (JPG 质量 84 / 8bit 灰度 PNG)
 const py = `
@@ -57,9 +62,12 @@ im.save(r'${path.join(OUT, 'planet_albedo.jpg')}', quality=84, optimize=True, pr
 h = open(r'${rawH}','rb').read()
 im2 = Image.frombytes('L',(W,H),h)
 im2.save(r'${path.join(OUT, 'planet_height.png')}', optimize=True)
+b = open(r'${rawB}','rb').read()
+im3 = Image.frombytes('L',(W,H),b)
+im3.save(r'${path.join(OUT, 'planet_bathy.jpg')}', quality=86, optimize=True)
 `;
 execFileSync('python', ['-c', py], { stdio: 'inherit' });
-fs.unlinkSync(rawRgb); fs.unlinkSync(rawH);
+fs.unlinkSync(rawRgb); fs.unlinkSync(rawH); fs.unlinkSync(rawB);
 const meta = {
   name: cfg.name || 'Aurelia', gen: 'v2-M0', radiusKm: R, width: W, height: H, hMax: HMAX,
   albedo: 'planet_albedo.jpg', heightMap: 'planet_height.png',
@@ -68,4 +76,4 @@ const meta = {
 fs.writeFileSync(path.join(OUT, 'planet_meta.json'), JSON.stringify(meta, null, 1));
 const sz = (f) => (fs.statSync(path.join(OUT, f)).size / 1024).toFixed(0) + 'KB';
 console.log('baked', W + 'x' + H, 'in', ((Date.now() - t0) / 1000).toFixed(1) + 's',
-  '| albedo', sz('planet_albedo.jpg'), '| height', sz('planet_height.png'));
+  '| albedo', sz('planet_albedo.jpg'), '| height', sz('planet_height.png'), '| bathy', sz('planet_bathy.jpg'));

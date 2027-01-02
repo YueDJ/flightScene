@@ -28,6 +28,7 @@ export class SceneManager {
     try {
       const m = await (await fetch(this.manifestUrl)).json();
       this.packs = (m.packs || [])
+        .filter((p) => p.enabled !== false)
         .slice()
         .sort((a, b) => (a.order || 0) - (b.order || 0))
         .map((p) => ({ ...p, status: 'pending', objects: 0, ms: 0, group: null, syncFn: null }));
