@@ -1,0 +1,11 @@
+{
+ "name": "山海界",
+ "gen": "v2-M0",
+ "radiusKm": 6371,
+ "width": 2048,
+ "height": 1024,
+ "hMax": 6000,
+ "albedo": "planet_albedo.jpg",
+ "heightMap": "planet_height.png",
+ "note": "等距圆柱: u=(lon+180)/360, v=(90-lat)/180; 高度=像素/255*hMax (仅陆地)"
+}
