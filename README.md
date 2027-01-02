@@ -4,58 +4,60 @@
 
 ## 运行
 
-纯静态、零构建（原生 ES Modules + 本地 vendored Three.js）：
+v2 架构（当前主线）支持三种方式，行为一致：
 
 ```bash
-cd flightScene
+# ① 直接开发（Vite dev server，热更新）
+npm install
+npm run dev            # http://127.0.0.1:8765/index.html
+
+# ② 构建生产包（静态文件，可挂任意静态托管/CDN）
+npm run build          # 产出 dist/（index.html + assets/*.js + world/**）
+npm run preview        # 本地预览 dist
+
+# ③ 零构建原生运行（不需要 node_modules）
 python -m http.server 8765 --bind 127.0.0.1
 # 浏览器打开 http://127.0.0.1:8765/index.html
 ```
 
-可选 URL 参数：`?mode=fly`（跳过轨道开场直接飞行）、`?ap=beiming`（指定起降点）、`?q=high|mid|low`（画质）、`?perf=1`（性能面板）。
+可选 URL 参数：`?mode=fly`（跳过轨道直接飞行）、`?lat=&lon=&alt=&hdg=`（出生点）、`?q=low|mid|high`（画质）、`?tod=0..3`（午后/清晨/正午/黄昏）、`?perf=1`、`?dpr=`。
 
-## 操作
+## 操作（v2）
 
 | 键 | 作用 |
 |---|---|
-| A / D | 转向（压坡度协调转弯） |
-| W / S | 调整巡航高度目标（地形跟随，AGL ≥ 120m 永不撞地） |
+| 鼠标拖动 / 滚轮 | 轨道旋转 / 缩放；点击金·青标记飞往机场·地点·奇观 |
+| A / D | 转向（协调转弯） |
+| W / S | 高度目标（260 m/s 变化率，AGL ≥ 120 m 地形跟随永不撞地） |
 | Shift / Q | 巡航速度加减（32–85 m/s） |
-| 鼠标拖动 / 滚轮 | 环视 / 缩放 |
-| 1 / 2 / 3 | 追尾 / 翼尖 / 远景视角 |
-| **G** | 观光巡航菜单（4 条主题航线：北冥之旅 / 炎渊秘境 / 大峡谷·皓雪 / 丹穴盐镜；Esc 随时接管） |
-| **J** | 山海图鉴（发现投影 + 题记 + 一键前往） |
-| B | 时段（午后 / 清晨 / 正午 / 黄昏） |
-| V | 轨道视角 ↔ 飞行 |
-| M / P | 航图 / 起降点列表 |
-| H | 摄影模式（隐藏 UI） |
-| N | 静音 · C 调试面板 · T 画质 · I 性能 · L 转场 · R 回场 |
+| **V / Enter** | 轨道视角 ↔ 飞行 |
+| **G** | 观光巡航（4 条单程航线，Esc 随时接管） |
+| **J** | 山海图鉴（发现 + 题记 + 一键前往） |
+| **M** | 航图（点击起降点/奇观直接飞往） |
+| **B** | 时段（午后 / 清晨 / 正午 / 黄昏） |
+| **T** | 画质（流畅 / 均衡 / 精致，含动态分辨率与自动降档） |
+| N / Esc | 静音 / 关闭面板·接管 |
 
 ## 目录
 
 ```
-index.html           入口 + UI 样式
-src/m1.js            主场景（飞行/相机/时段/输入/巡航/发现接入）
-src/world/           世界模块：worldgen(世界生成) · planetview(四叉树流送/地形/天空/海洋着色器) ·
-                     forest(实例化森林) · tilebuild(瓦片网格与烘焙) · scatter · riveroverlay · roadoverlay ·
-                     airstrip · settlements · landmarks · steam · postfx · audio ·
-                     spots/discover(发现图鉴) · tour(电影巡航) · worldmap · arrivalview · airportmenu · debugpanel · perfhud
+index.html           当前入口（= v2 页面，样式内联）
+src/v2/              v2 运行时：main.js(总控) · terrain.js(四叉树流送/合并批次/T_FRAG) · tilegen.js ·
+                     tileworker.js(Worker) · forest.js(多树种+impostor) · scenes.js(SceneManager) · packregistry.js(构建分包)
+src/world/           世界与体验模块（v2/v1 共用）：worldgen · audio · spots · discover · tour · worldmap ·
+                     airstrip · settlements · landmarks · riveroverlay · roadoverlay 等
 src/aircraft.js      程序化塞斯纳机体建模
-world/               aurelia.world.json（世界配置）+ 底图/海岸贴图
-lib/three.module.js  本地 Three.js
-tools/gen_worldmap.mjs  离线生成世界底图与近岸贴图（改 worldgen 配色/地形后必须重跑：node tools/gen_worldmap.mjs 6144 3072）
-docs/ARCH-V2.md      技术选型与架构设计 v2（当前性能债诊断、预算、迁移路线）
+world/aurelia.world.json  世界配置（地形/机场/奇观真源）
+world/v2/            烘焙资产：planet_albedo.jpg · planet_height.png · planet_meta.json · tex/* · scenes.json · chart_map.jpg
+tools/v2/            bake_planet.mjs（烘焙行星贴图） · bake_tex.mjs（烘焙地表材质）
+lib/three.module.js  本地 Three.js r160（零网络依赖）
+vite.config.js       构建配置（three alias / 场景包分包 / 拷贝 world）
+docs/ARCH-V2.md      技术选型、架构设计与 M0–M10 实施记录
 ```
-
-## v2 默认入口（P2，构建 v2-M3）
-
-根路径 `index.html`（= `v2.html`）现为 **v2 架构**：烘焙行星数据（`world/v2` 0.40MB）+ 四叉树地形合并批次（地形 2 draw call）+ 增量实例森林 + 贴图驱动天空/海面/云 + 完整体验层（V/Enter 轨道↔飞行、G 观光巡航、J 山海图鉴、指南针、发现横幅、生成式配乐、后台节能）。
-- 本地：`python -m http.server 8765 --bind 127.0.0.1` → `http://127.0.0.1:8765/index.html`
-- 重新烘焙行星底图：`node tools/v2/bake_planet.mjs 2048 1024`
-- 旧版 M41 冻结在 `main` 分支 / tag `v1.0-m41`。
 
 ## 当前状态与版本
 
-- 当前版本 **M41**（构建标记见页面启动 toast / console `[TAILWIND] build M41`）。
-- 已落地：写实群系配色与曝光校准、真实太阳阴影、体积感积云 + 极光、北冥峰林写实喀斯特石峰（含森林基座）、全局山体岩脊、发现图鉴 + 指南针 + 电影巡航 + 生成式配乐、HUD 重塑。
-- 已知问题：当前架构在 Intel 集显上偏重（海洋球 105 万三角、阴影每帧全量重画、树量近上限、程序噪声着色器），**下一步进入 v2 架构重建**（离线烘焙数据 + 贴图驱动渲染 + 硬预算，见 `docs/ARCH-V2.md`）。
+- 当前版本 **v2-M10**（`src/v2/main.js` 的 `BUILD`；HUD 左上角显示 `山海界 v2-M10 · 均衡`）。
+- v2 已落地：离线烘焙行星/地表贴图、四叉树 LOD 合并批次地形（2 draw call）、多树种森林 + 远景 impostor、清单驱动场景包、轨道行星/41 POI/航图、发现图鉴/巡航/配乐、三档画质 + 动态分辨率 + 自动降档、四时段、**近场太阳阴影**（M9）、**Vite 打包**（M10，dist 1.62MB / 首屏 JS gzip ≈190KB）。
+- 重新烘焙：行星贴图 `node tools/v2/bake_planet.mjs 2048 1024`；地表材质 `python tools/v2/bake_tex.mjs`。
+- 旧版 M41 冻结在 `main` 分支 / tag `v1.0-m41`（`src/m1.js` 不再开发）。

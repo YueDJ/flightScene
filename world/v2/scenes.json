@@ -2,9 +2,9 @@
   "version": 1,
   "note": "山海界 v2 · 场景物件包清单。运行时按清单动态 import 构建器、在空闲时段逐包构建，不阻塞启动；when=fly 仅飞行模式可见。新增物件只需在清单加一行 + 一个导出构建器的模块。",
   "packs": [
-    { "id": "airstrips", "name": "起降场跑道", "module": "./src/world/airstrip.js", "export": "buildAirstrips", "args": ["world", "airports"], "when": "fly", "order": 10 },
-    { "id": "settlements", "name": "机场周边聚落", "module": "./src/world/settlements.js", "export": "createSettlements", "args": ["world", "airports"], "when": "fly", "order": 20 },
-    { "id": "landmarks", "name": "山海经地标与灯塔", "module": "./src/world/landmarks.js", "export": "createLandmarks", "args": ["world", "airports", "cfg"], "when": "fly", "order": 30 },
+    { "id": "airstrips", "name": "起降场跑道", "module": "./src/world/airstrip.js", "export": "buildAirstrips", "args": ["world", "airports"], "when": "fly", "order": 10, "cast": true },
+    { "id": "settlements", "name": "机场周边聚落", "module": "./src/world/settlements.js", "export": "createSettlements", "args": ["world", "airports"], "when": "fly", "order": 20, "cast": true },
+    { "id": "landmarks", "name": "山海经地标与灯塔", "module": "./src/world/landmarks.js", "export": "createLandmarks", "args": ["world", "airports", "cfg"], "when": "fly", "order": 30, "cast": true },
     { "id": "rivers", "name": "河流水面带", "module": "./src/world/riveroverlay.js", "export": "createRiverOverlay", "args": ["world"], "when": "fly", "order": 40, "sync": true },
     { "id": "roads", "name": "乡道路网", "module": "./src/world/roadoverlay.js", "export": "createRoadOverlay", "args": ["world"], "when": "fly", "order": 50 }
   ]

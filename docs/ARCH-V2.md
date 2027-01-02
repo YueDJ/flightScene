@@ -325,3 +325,17 @@
 - **远景树 impostor**：`forest.js` 扩为 6 类实例网格（4 实树 + 针叶卡/阔叶卡），程序化 canvas 树冠图集 (256×128 RGBA: 左云杉层叠锥/右阔叶团簇)，交叉双面片 (4 三角) + alpha 裁剪材质 (USE_TREE_TEX define, 法线用 up 近似受光)；第 4 圈 band r=6.4→13 km, st=3(200m), k=.72；针叶/阔叶卡由温度决定，颜色/成片秋色规则同近景。
 - **林下深色**：`tilegen.js` 在陆地顶点色乘 `1-0.19*twWood()`（与 forest/twForest 同一六波场）→ 林地板更暗更冷，远处林斑也更有层次。
 - 实测（960×540 SwiftShader）：均衡档 60fps · 546k 三角 · 294 draw · 树 2699/1891/2101/748 + 远卡 151+1765 · 动态分辨率自动 96%；T 三档循环、B 时段切换（黄昏粉橙天空）0 报错。
+
+### M9 — 近场太阳阴影（2027-01-02, BUILD v2-M9）
+- **做法**：`renderer.shadowMap` 开 PCF；`sunLight.castShadow`（2048²，near 120 / far 8400）；阴影正交相机每帧跟随"飞机影子落点 ↔ 脚下地面"的中点，并按纹素对齐（`texel = 2*half/2048`，沿光空间 right/up 量化）防低速抖动；半幅 `E = clamp(180 + agl*0.95, 320, 1300)` m（~0.2–1.3 m/texel）。`sunLight.position = 中心 + sunDir*4200`，`target = 中心`。
+- **自定义着色器采样**（地形 `T_FRAG.v2shadow` / 森林 `F_FRAG.f2shadow`）：three 把深度渲到 RGBA 贴图（`unpackRGBAToDepth`，`#include <packing>`），`env.uShMap/uShMat/uShSize/uShOn/uShBias` 共享 uniform；`uShMat = sunLight.shadow.matrix`（引用，同一帧阴影 pass 先更新、主 pass 再上传）；4-tap 旋转 PCF + 边缘 10% 淡出 + 坡度加权 bias（`uShBias=0.0004`）+ 沿法线 1.1/1.4 m 偏移。阴影只压太阳直射项，环境光保留（系数 0.82/0.85，不压死黑）。
+- **投射体**：飞机（Aircraft 自身 castShadow 逻辑）、森林近景 4 类实树 InstancedMesh（远景 impostor 不投）、场景包 `cast:true`（airstrips/settlements/landmarks，`SceneManager` 构建后 traverse 设置）。**地形只收不投**（避免 380 瓦片重复进深度 pass）。
+- **画质档联动**：`QUALITY.low.shadow=false`（流畅档关闭阴影与深度 pass），均衡/精致开启；`cycleQuality`/自动降档同步 `sunLight.castShadow`；`updateFlyEnv` 里 `uShOn = castShadow && shadow.map ? 1 : 0`；出轨道 `uShOn=0`。
+- **顺手修复**：轨道→飞行（V 键）时 POI 标记未隐藏（`enterFly` 现在 `marksEl.style.display='none'`）。
+- 实测（无头 SwiftShader 960×540 dpr .9）：低空逆光树影清晰（sun el 22° 长影朝镜头）、无 acne、60fps；A/B 像素差 0.28–0.69%（阴影覆盖处）；`t` 切 low 时 `castShadow=false · uShOn=0`，回 mid/high 恢复；0 报错。
+
+### M10 — Vite 打包 + 首屏瘦身（2027-01-02, BUILD v2-M10）
+- `package.json`（vite ^8.4.6，scripts: dev/build/preview）+ `vite.config.js`：`base:'./'`（可子路径静态托管）、`resolve.alias.three → lib/three.module.js`（零网络依赖）、`manualChunks` 把 three 拆独立 vendor chunk、构建时 `transformIndexHtml` 移除 importmap、`closeBundle` 插件把 `world/aurelia.world.json` + `world/v2/**`（去重：不拷 v1 的 12MB 底图）拷到 `dist/world`。`publicDir:false`。
+- **场景包分包**：新增 `src/v2/packregistry.js` —— `import.meta.glob([...5 个场景模块])`（Vite 转成每个模块一个懒加载 chunk）；原生静态服（python http.server）下 `import.meta.glob` 不存在 → try/catch 置 null，`SceneManager` 回退到清单 URL 的 `import(/* @vite-ignore */ ...)`，**三通道都能跑**：原生 python、Vite dev、dist 静态。
+- 构建产物（v2-M9 实测）：`index.html` 13KB(gz 4.2) · `assets/index-*.js` 159KB(gz 63) · `assets/three-*.js` 490KB(gz 122) · 场景包懒加载 chunk（airstrip 4.3 / settlements 2.7 / landmarks 10.7 / riveroverlay 4.6 / roadoverlay 3.2 KB）· `assets/tileworker-*.js` 35KB · `world/` 0.98MB（图片已压缩）。**dist 总计 1.62MB；首屏 JS gzip ≈ 190KB**（原先 three 1.33MB 未压缩 + 全部源码裸传）。
+- 验证：`npx vite build` 495ms；dist 用 `python -m http.server` 托管后全流程冒烟（轨道 41 标记 → V 飞行 → 场景 5/5 → T 切档 → V 回轨道）0 报错、树数/瓦片与 dev 一致；Vite dev（`npx vite`）与原生静态服同样通过。

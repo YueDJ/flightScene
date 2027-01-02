@@ -1,0 +1,15 @@
+{
+  "name": "tailwind-shanhai",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "尾风 TAILWIND · 山海界 — Three.js + WebGL2 观光飞行游戏 (v2 架构)",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "vite": "^8.4.6"
+  }
+}

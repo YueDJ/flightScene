@@ -13,13 +13,13 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M8';
+const BUILD = 'v2-M10';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
-// 画质档 (T 切换): dpr 上限 / 地形像素误差阈值 / 树密度 / 动态分辨率下限
+// 画质档 (T 切换): dpr 上限 / 地形像素误差阈值 / 树密度 / 动态分辨率下限 / 近场阴影
 const QUALITY = {
-  low:  { label: '流畅', dpr: 0.85, pxPerVertex: 15, maxLevel: 14, dens: 0.55, minDyn: 0.62 },
-  mid:  { label: '均衡', dpr: 1.0,  pxPerVertex: 12, maxLevel: 15, dens: 0.90, minDyn: 0.68 },
-  high: { label: '精致', dpr: 1.45, pxPerVertex: 10, maxLevel: 15, dens: 1.0,  minDyn: 0.75 },
+  low:  { label: '流畅', dpr: 0.85, pxPerVertex: 15, maxLevel: 14, dens: 0.55, minDyn: 0.62, shadow: false },
+  mid:  { label: '均衡', dpr: 1.0,  pxPerVertex: 12, maxLevel: 15, dens: 0.90, minDyn: 0.68, shadow: true },
+  high: { label: '精致', dpr: 1.45, pxPerVertex: 10, maxLevel: 15, dens: 1.0,  minDyn: 0.75, shadow: true },
 };
 const QORDER = ['low', 'mid', 'high'];
 // 时段 (B 切换): 太阳高度/方位 + 光色/天色/雾色/曝光
@@ -282,6 +282,8 @@ async function boot() {
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   {
     const q0 = (qs.get('q') || '').toLowerCase();
     if (QUALITY[q0]) qName = q0;
@@ -306,6 +308,7 @@ async function boot() {
     applyRenderScale();
     terrain.pxPerVertex = qCur.pxPerVertex; terrain.maxLevel = qCur.maxLevel;
     forest.setDensity(qCur.dens);
+    sunLight.castShadow = qCur.shadow;
     updateBuildLabel();
     toast('画质：' + qCur.label, 1.8);
   }
@@ -381,12 +384,18 @@ async function boot() {
   scene.add(sunPlane);
 
   /* ================= 飞行模式对象 ================= */
+  const SH_SIZE = 2048;
+  const shDummy = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  shDummy.needsUpdate = true;
   const env = {
     uSunDir: { value: new THREE.Vector3(0.4, 0.35, 0.8) },
     uSunCol: { value: new THREE.Color(1.0, 0.94, 0.84) },
     uHemiCol: { value: new THREE.Color(0.34, 0.42, 0.54) },
     uFogCol: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uFogNear: { value: 3000 }, uFogFar: { value: 60000 }, uExposure: { value: 1.18 },
+    // M9 阴影: three 渲深度到 RGBA 贴图, 地形/森林自定义着色器手动采样
+    uShMap: { value: shDummy }, uShMat: { value: new THREE.Matrix4() },
+    uShSize: { value: new THREE.Vector2(SH_SIZE, SH_SIZE) }, uShOn: { value: 0 }, uShBias: { value: 0.00040 },
   };
   // 地表材质贴图 (tools/v2/bake_tex.mjs 烘焙; ~300KB): 草/干土/岩/雪 + macro 变化
   const loadRep = async (url) => {
@@ -436,6 +445,13 @@ async function boot() {
   aircraft.group.visible = false;
   scene.add(aircraft.group);
   const sunLight = new THREE.DirectionalLight(0xfff3e2, 2.6); sunLight.visible = false;
+  sunLight.castShadow = qCur.shadow;
+  sunLight.shadow.mapSize.set(SH_SIZE, SH_SIZE);
+  sunLight.shadow.bias = -0.0004; sunLight.shadow.normalBias = 1.1;
+  sunLight.shadow.camera.near = 120; sunLight.shadow.camera.far = 8400;
+  sunLight.shadow.camera.left = -600; sunLight.shadow.camera.right = 600; sunLight.shadow.camera.top = 600; sunLight.shadow.camera.bottom = -600;
+  sunLight.shadow.camera.updateProjectionMatrix();
+  env.uShMat.value = sunLight.shadow.matrix;
   const hemiLight = new THREE.HemisphereLight(0xbcd6ee, 0x4c5a48, 1.1); hemiLight.visible = false;
   scene.add(sunLight, sunLight.target, hemiLight);
 
@@ -867,15 +883,36 @@ async function boot() {
     env.uFogFar.value = Math.max(8000, horizon * 0.80);
     skyUni.uUp.value.copy(S.n);
     sky.position.copy(camera.position);
-    sunLight.position.copy(camera.position).addScaledVector(env.uSunDir.value, 5000);
-    sunLight.target.position.copy(camera.position);
+    // M9 近场太阳阴影: 正交阴影框以「飞机影子落点 ~ 脚下地面」中点为心, 按纹素对齐跟随 (防抖动)
+    const sd = env.uSunDir.value;
+    const sdot = Math.max(0.16, sd.dot(S.n));
+    const half = clamp(180 + agl * 0.95, 320, 1300);
+    const texel = (2 * half) / SH_SIZE;
+    _right.crossVectors(_Y, sd);
+    if (_right.lengthSq() < 1e-6) _right.set(1, 0, 0); else _right.normalize();
+    _F.crossVectors(sd, _right).normalize();
+    _v3.copy(S.n).multiplyScalar(R + g);                                   // 脚下地面点
+    _v.copy(S.n).multiplyScalar(R + S.alt).addScaledVector(sd, -((S.alt - g) / sdot)); // 飞机影落点
+    _v2.copy(_v3).add(_v).multiplyScalar(0.5);
+    const sr = Math.round(_v2.dot(_right) / texel) * texel;
+    const su = Math.round(_v2.dot(_F) / texel) * texel;
+    _v.copy(_right).multiplyScalar(sr).addScaledVector(_F, su).addScaledVector(sd, _v2.dot(sd));
+    sunLight.target.position.copy(_v);
+    sunLight.position.copy(_v).addScaledVector(sd, 4200);
     sunLight.target.updateMatrixWorld();
+    const sc = sunLight.shadow.camera;
+    if (Math.abs(sc.right - half) > 1e-3) {
+      sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half; sc.updateProjectionMatrix();
+    }
+    if (sunLight.castShadow && sunLight.shadow.map) { env.uShMap.value = sunLight.shadow.map.texture; env.uShOn.value = 1; }
+    else env.uShOn.value = 0;
   }
 
   function enterFly(latIn, lonIn, altIn, hdgIn) {
     const wasOrbit = mode === 'orbit';
     mode = 'fly'; S.mode = 'fly';
     planet.visible = false; sunPlane.visible = false; atmo.visible = false; if (starField) starField.visible = false;
+    if (marksEl) marksEl.style.display = 'none';
     scenes.setVisible(true); scenes.start();
     sky.visible = true; ocean.visible = true; aircraft.group.visible = true; sunLight.visible = true; hemiLight.visible = true;
     forest.group.visible = true; forestForce = true;
@@ -893,6 +930,7 @@ async function boot() {
     planet.visible = true; sunPlane.visible = true; atmo.visible = true; if (starField) starField.visible = true;
     scenes.setVisible(false); if (marksEl) marksEl.style.display = 'none';
     sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false;
+    env.uShOn.value = 0;
     forest.group.visible = false;
     orb.n.copy(S.n).normalize(); orb.dist = R * 2.35; orb.autoResume = 0;
     camera.fov = 62; camera.updateProjectionMatrix();
@@ -930,7 +968,7 @@ async function boot() {
             if (++lowWins >= 3) {
               lowWins = 0; qName = QORDER[qi - 1]; qCur = QUALITY[qName]; dynScale = 1;
               applyRenderScale(); terrain.pxPerVertex = qCur.pxPerVertex; terrain.maxLevel = qCur.maxLevel;
-              forest.setDensity(qCur.dens); updateBuildLabel();
+              forest.setDensity(qCur.dens); sunLight.castShadow = qCur.shadow; updateBuildLabel();
               toast('帧率不足，已自动切至「' + qCur.label + '」画质（按 T 可调回）', 2.8);
             }
           } else lowWins = 0;
@@ -1020,7 +1058,7 @@ async function boot() {
   }
 
   window.__v2 = {
-    BUILD, meta, R, world, orbit: orb, camera, scene, renderer, terrain, forest,
+    BUILD, meta, R, world, orbit: orb, camera, scene, renderer, terrain, forest, env, sunLight,
     get mode() { return mode; }, S,
     get discover() { return discover; }, get tour() { return tour; }, get spots() { return spots; }, get routes() { return routes; },
     get audio() { return audio; },

@@ -28,14 +28,34 @@ void main() {
 
 const T_FRAG = `
 #include <common>
+#include <packing>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uHemiCol, uFogCol;
 uniform float uFogNear, uFogFar, uExposure, uPlanetR;
 uniform sampler2D uTM, uTG, uTD, uTR, uTS;   // macro / grass / dry soil / rock / snow
+uniform sampler2D uShMap; uniform mat4 uShMat; uniform vec2 uShSize; uniform float uShOn, uShBias;
 varying vec3 vCol;
 varying vec3 vN;
 varying vec3 vW;
 vec3 v2aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+// M9 太阳阴影 (自维护: three 渲染 RGBA 深度图, 手动 4-tap PCF; 出界平滑淡出到无阴影)
+float v2shadow(vec3 wp, vec3 n, float ndl) {
+  if (uShOn < 0.5) return 1.0;
+  vec4 sc = uShMat * vec4(wp + n * 1.1, 1.0);
+  vec3 c = sc.xyz / sc.w;
+  vec2 uv = c.xy;
+  float b = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  float ef = smoothstep(0.0, 0.10, b) * step(0.0, c.z) * step(c.z, 1.0);
+  if (ef <= 0.001) return 1.0;
+  float d = c.z - uShBias * (1.0 + 1.6 * (1.0 - clamp(ndl, 0.0, 1.0)));
+  vec2 tx = (1.0 / uShSize) * 1.35;
+  float s = 0.0;
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(0.5, 0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(-0.5, 0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(0.5, -0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(-0.5, -0.5) * tx)));
+  return mix(1.0, s * 0.25, ef * 0.82);
+}
 void main() {
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vN);
@@ -99,7 +119,8 @@ void main() {
   // ⑦ 光照 (太阳直射 + 半球环境 + 空气透视 + ACES)
   float ndl = max(dot(n, uSunDir), 0.0);
   vec3 amb = uHemiCol * (0.62 + 0.38 * up.y);
-  vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.60) + amb);
+  float sh = v2shadow(vW, up, ndl);
+  vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.60) * sh + amb);
   lit = v2aces(lit * uExposure);
   float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
   lit = mix(lit, uFogCol, ff);

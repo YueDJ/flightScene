@@ -5,6 +5,7 @@
 //   · 每个包独立 try/catch 隔离失败；记录构建耗时/对象数/状态；支持 sync 回调（河流带随时间/太阳更新）
 //   · 新增场景物件 = 清单加一行 + 一个导出构建器的模块，不用改主循环
 import * as THREE from 'three';
+import { packLoader } from './packregistry.js';
 
 export class SceneManager {
   constructor({ scene, ctx, manifestUrl = './world/v2/scenes.json' }) {
@@ -65,7 +66,8 @@ export class SceneManager {
   async _build(p) {
     p.status = 'building';
     const t0 = performance.now();
-    const mod = await import(new URL(p.module, document.baseURI).href);
+    const ld = packLoader(p.module);
+    const mod = ld ? await ld() : await import(/* @vite-ignore */ new URL(p.module, document.baseURI).href);
     const fn = mod[p.export];
     if (typeof fn !== 'function') throw new Error('缺少导出 ' + p.export);
     const args = (p.args || []).map((k) => this.ctx[k]);
@@ -76,6 +78,7 @@ export class SceneManager {
       this.group.add(g);
       p.group = g;
       p.objects = g.children ? g.children.length : 1;
+      if (p.cast) g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
       if (p.sync && g.userData && typeof g.userData.sync === 'function') p.syncFn = g.userData.sync;
     }
     p.status = 'ready';

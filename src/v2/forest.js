@@ -176,9 +176,11 @@ void main() {
 }`;
 const F_FRAG = `
 #include <common>
+#include <packing>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uHemiCol, uFogCol;
 uniform float uFogNear, uFogFar, uExposure;
+uniform sampler2D uShMap; uniform mat4 uShMat; uniform vec2 uShSize; uniform float uShOn, uShBias;
 #ifdef USE_TREE_TEX
 uniform sampler2D uTreeTex;
 varying vec2 vUv;
@@ -187,6 +189,23 @@ varying vec3 vCol;
 varying vec3 vN;
 varying vec3 vW;
 vec3 f2aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+float f2shadow(vec3 wp, vec3 n, float ndl) {
+  if (uShOn < 0.5) return 1.0;
+  vec4 sc = uShMat * vec4(wp + n * 1.4, 1.0);
+  vec3 c = sc.xyz / sc.w;
+  vec2 uv = c.xy;
+  float b = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
+  float ef = smoothstep(0.0, 0.10, b) * step(0.0, c.z) * step(c.z, 1.0);
+  if (ef <= 0.001) return 1.0;
+  float d = c.z - uShBias * 1.6 * (1.0 + 2.2 * (1.0 - clamp(ndl, 0.0, 1.0)));
+  vec2 tx = (1.0 / uShSize) * 1.35;
+  float s = 0.0;
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(0.5, 0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(-0.5, 0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(0.5, -0.5) * tx)));
+  s += step(d, unpackRGBAToDepth(texture2D(uShMap, uv + vec2(-0.5, -0.5) * tx)));
+  return mix(1.0, s * 0.25, ef * 0.85);
+}
 void main() {
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vN);
@@ -199,7 +218,8 @@ void main() {
     alb = tc.rgb * vCol;
     ndl = clamp(dot(up, uSunDir) * 1.35 + 0.28, 0.0, 1.0);
   #endif
-  vec3 lit = alb * (uSunCol * (0.12 + ndl * 1.55) + uHemiCol * (0.60 + 0.40 * up.y));
+  float sh = f2shadow(vW, up, ndl);
+  vec3 lit = alb * (uSunCol * (0.12 + ndl * 1.55) * sh + uHemiCol * (0.60 + 0.40 * up.y));
   lit = f2aces(lit * uExposure);
   float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
   lit = mix(lit, uFogCol, ff);
@@ -286,6 +306,7 @@ export class ForestV2 {
       const geo = k < NK ? geos[k] : makeImpGeo(k === 4 ? 0 : 0.5);
       const im = new THREE.InstancedMesh(geo, k < NK ? mat : matImp, CAPS[k]);
       im.count = 0; im.frustumCulled = false; im.matrixAutoUpdate = false;
+      im.castShadow = k < NK;   // M9: 近景 4 类实树投影 (远景 impostor 不投)
       im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       im.setColorAt(0, new THREE.Color(1, 1, 1)); im.instanceColor.setUsage(THREE.DynamicDrawUsage);
       this.group.add(im); this.meshes.push(im);
