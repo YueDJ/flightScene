@@ -264,3 +264,10 @@
 - `src/v2/main.js` 升 M1：M0 轨道行星（保留）+ 按 V/Enter 进入飞行（轨道点或 `?mode=fly&lat=&lon=&alt=&hdg=`）：M20b 简化观光飞行（A/D/W/S/Shift/Q，地形跟随 AGL≥120m）、追尾相机（坡度微倾、FOV 速度感）、`src/aircraft.js` 原 Cessna 模型（DirectionalLight+HemisphereLight 照明）、贴图化渐变天空（太阳光晕）+ 低模海面（96×48 球，菲涅尔+高光）、错误/退回轨道 V。
 - 实测（无头 SwiftShader 软件渲染，1280×720，北冥峰林 800m）：**60fps** · 三角 **76–125k** · draw call **247–268** · 可见瓦片 148–169 · pending 3 s 内清零 · 零报错。数据仍 0.40MB。
 - 下一里程碑 M2：瓦片批处理降 draw call（≤120）→ 烘焙细节瓦片/地表贴图提升近景真实感 → 树（chunk+impostor）与地标/奇观场景包 → 巡航/发现/图鉴/HUD 迁移 → 预算面板与后台模式。
+
+### M2 — 合并批次地形 + v2 森林 + 着色统一（已完成，2027-01-02）
+- **地形合并批次（draw call 265 → 104）**：`terrain.js` 重写为两个固定容量合并批次 `TileBatch`（main 主 / back 兜底垫底，各 380 槽）。所有瓦片共享同一份索引模板（`tilegen.js` 新增 `tileIndexTemplate`，build 不再返回索引）与同一材质；槽位 swap-remove 回收、`addUpdateRange` 只上传变化槽位区间；每帧按"当前叶子集合"精确 sweep（上一帧叶子标志先清，兜底用 `_backFrame === frame` 戳）→ 整地形仅 2 个 draw call。**坑：tilegen 的 pos 是相对瓦片中心的局部坐标，入批次时必须加回 (cx,cy,cz)（否则顶点全堆在原点→地形消失只剩海/天）**。
+- **地形片元增强**：坡面露岩只在原植被色坡面生效（`veg = smoothstep(0.008,0.055, g-r)`，不覆盖峰林/峡谷自带岩色）+ 高海拔雪线 + detail 贴图；`uPlanetR` uniform。
+- **v2 森林** `src/v2/forest.js`（`ForestV2`）：三圈 2.0/3.6/5.2 km、`sub` 2×2/1/1、CAP 2800/2600/1200、针叶 18 三角/阔叶 ~50(双团)/灌丛 20；沿用旧版增量槽位 + swap-remove + 3ms 分帧扫描 + 漂移中止；`twForest` 六波林斑同公式；**自定义共享光照 ShaderMaterial**（USE_INSTANCING / USE_INSTANCING_COLOR，与地形同一显示空间光照/雾/ACES），颜色 pow(s,1.87)（叶色 sRGB 0.29–0.48 提亮到自然反射率）；可读 `s.fert` 保底密林。
+- 实测（无头 SwiftShader 1280×720，北冥 800m）：**60fps · 三角 ~351k（地形 ~106k + 树 ~147k + 机/海/天）· draw call 104 · 瓦片 150–165 · 数据 0.40MB · 0 报错**。
+- 留待 M3：天空云层/海面细节、巡航/发现/图鉴/HUD/音频迁移、湖河/奇观场景包、建筑/地标、预算看门狗与后台模式、切 index.html。

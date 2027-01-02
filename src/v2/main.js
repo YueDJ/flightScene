@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { createWorld } from '../world/worldgen.js';
 import { Aircraft } from '../aircraft.js';
 import { TerrainV2 } from './terrain.js';
+import { ForestV2 } from './forest.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -248,6 +249,9 @@ async function boot() {
   scene.add(ocean);
 
   const terrain = new TerrainV2({ scene, world, R, cfg, env, workers: 3, quality: { pxPerVertex: 12, maxLevel: 15 } });
+  const forest = new ForestV2({ scene, world, R, env });
+  forest.group.visible = false;
+  let forestForce = false;
   const aircraft = new Aircraft();
   aircraft.group.visible = false;
   scene.add(aircraft.group);
@@ -417,6 +421,7 @@ async function boot() {
     mode = 'fly';
     planet.visible = false; sunPlane.visible = false; if (starField) starField.visible = false;
     sky.visible = true; ocean.visible = true; aircraft.group.visible = true; sunLight.visible = true; hemiLight.visible = true;
+    forest.group.visible = true; forestForce = true;
     if (latIn != null && lonIn != null) latLonDir(latIn, lonIn, S.n).normalize();
     else if (wasOrbit) S.n.copy(orb.n).normalize();
     const g = groundAt(S.n);
@@ -429,7 +434,7 @@ async function boot() {
   function exitToOrbit() {
     mode = 'orbit';
     planet.visible = true; sunPlane.visible = true; if (starField) starField.visible = true;
-    sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false;
+    sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false; forest.group.visible = false;
     orb.n.copy(S.n).normalize(); orb.dist = R * 2.35; orb.autoResume = 0;
     camera.fov = 62; camera.updateProjectionMatrix();
     updateHudMode();
@@ -457,6 +462,7 @@ async function boot() {
       updateAircraft(dt);
       updateFlyEnv();
       terrain.update(camera, renderer.domElement.height);
+      forest.update(camera, forestForce); forestForce = false;
       renderer.render(scene, camera);
     }
     hudT -= dt;
@@ -497,10 +503,11 @@ async function boot() {
     BUILD, meta, R, world, orbit: orb, camera, scene, renderer, terrain,
     get mode() { return mode; }, S, env,
     enterFly, exitToOrbit,
-    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), bytes: albedo.bytes + height.bytes }),
+    forest,
+    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes }),
     step: (n = 1, dt = 1 / 30) => {
       for (let i = 0; i < n; i++) {
-        if (mode === 'fly') { stepFly(dt); updateFlyCamera(dt); updateAircraft(dt); updateFlyEnv(); terrain.update(camera, renderer.domElement.height); }
+        if (mode === 'fly') { stepFly(dt); updateFlyCamera(dt); updateAircraft(dt); updateFlyEnv(); terrain.update(camera, renderer.domElement.height); forest.update(camera, false); }
       }
     },
     render: () => { renderer.render(scene, camera); },

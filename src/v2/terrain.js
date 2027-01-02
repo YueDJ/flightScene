@@ -1,11 +1,10 @@
-// 山海界 v2 · 地形流送（四叉树 + 瓦片池 + 共享材质 + 纹理驱动着色器）
-// 与旧版 planetview 的差异（v2 的核心性能来源）：
-//   · 单一共享材质（不透明主材质 + 兜底 polygonOffset 材质），无每瓦片材质/贴图创建
-//   · 瓦片 16×16（640 三角/瓦片），可见瓦片预算 100–220
-//   · 片元着色器：顶点色 × 1 张共享 128² detail 贴图 + 简单日照明/半球环境 + 空气透视（无程序噪声）
-//   · 无每帧全量阴影：预烘/顶点法线照明即可（M1 阶段不做运行时阴影贴图）
+// 山海界 v2 · 地形流送（四叉树 + 合并批次 + 共享材质 + 纹理驱动着色器）
+// M2 关键改动：不再"每瓦片一个 Mesh/DrawCall"，改用两个固定容量的合并批次 (main 主 + back 兜底垫底):
+//   · 所有瓦片共享同一份索引模板与同一材质 → 整个地形只有 2 个 draw call（旧版 350+）
+//   · 槽位 swap-remove 回收；属性用 addUpdateRange 只上传变化槽位（沿用森林增量槽位经验）
+//   · 片元：顶点色 × 共享 128² detail 贴图 + 坡面岩色/雪线 + 日照明/半球 + 空气透视（零程序噪声、无阴影贴图）
 import * as THREE from 'three';
-import { V2_SEG, FACES } from './tilegen.js';
+import { V2_SEG, FACES, tileIndexTemplate } from './tilegen.js';
 
 const DEG = Math.PI / 180;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -31,7 +30,7 @@ const T_FRAG = `
 #include <common>
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uHemiCol, uFogCol;
-uniform float uFogNear, uFogFar, uExposure;
+uniform float uFogNear, uFogFar, uExposure, uPlanetR;
 uniform sampler2D uDetail;
 varying vec3 vCol;
 varying vec3 vN;
@@ -40,61 +39,144 @@ vec3 v2aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.
 void main() {
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vN);
+  vec3 up = normalize(vW);
+  float upDot = dot(n, up);
+  float slope = 1.0 - clamp(upDot, 0.0, 1.0);
+  float alt = length(vW) - uPlanetR;
   vec3 alb = vCol;
-  vec3 dn = normalize(vW);
-  // 共享 detail 贴图 (128² 可平铺噪声, 球面方向锚定 → 跨瓦片连续, 无逐瓦片贴图)
+  vec3 dn = up;
+  // 共享 detail 贴图（球面方向锚定 → 跨瓦片连续；2 次采样，无逐像素噪声）
   vec2 duv = vec2(atan(dn.x, dn.z) * 0.15915494, asin(clamp(dn.y, -1.0, 1.0)) * 0.31830989);
-  float d1 = texture2D(uDetail, duv * 140.0).r;
-  float d2 = texture2D(uDetail, duv * 520.0 + 0.37).g;
-  alb *= 0.78 + 0.34 * d1 + 0.20 * (d2 - 0.5);
+  float d1 = texture2D(uDetail, duv * 150.0).r;
+  float d2 = texture2D(uDetail, duv * 560.0 + 0.37).g;
+  alb *= 0.76 + 0.36 * d1 + 0.22 * (d2 - 0.5);
+  // 陡坡露岩 (灰褐) + 高海拔雪线
+  // 只有原本是植被色的坡面才露岩 (峰林/峡谷等奇观岩壁自带石灰岩/红岩顶点色, 不能再被统一灰盖掉)
+  float veg = smoothstep(0.008, 0.055, alb.g - alb.r);
+  float rockK = smoothstep(0.14, 0.36, slope + (d2 - 0.5) * 0.08) * veg;
+  vec3 rockC = mix(vec3(0.20, 0.185, 0.165), vec3(0.34, 0.31, 0.27), d1) * (0.82 + 0.5 * (d2 - 0.5));
+  alb = mix(alb, rockC, rockK * 0.82);
+  float snowK = smoothstep(1500.0, 2300.0, alt + (d1 - 0.5) * 300.0) * (1.0 - smoothstep(0.38, 0.62, slope));
+  alb = mix(alb, vec3(0.74, 0.78, 0.84) * (0.88 + 0.24 * d1), snowK * 0.85);
   float ndl = max(dot(n, uSunDir), 0.0);
-  vec3 amb = uHemiCol * (0.60 + 0.40 * dn.y);
-  vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.55) + amb);
+  vec3 amb = uHemiCol * (0.62 + 0.38 * dn.y);
+  vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.60) + amb);
   lit = v2aces(lit * uExposure);
   float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));
   lit = mix(lit, uFogCol, ff);
   gl_FragColor = vec4(lit, 1.0);
 }`;
 
+// 合并批次: 固定容量 maxT 个瓦片槽；每个槽位 VPT 顶点 / IPT 索引（共享模板）
+class TileBatch {
+  constructor(maxT, vpt, ipt, template, mat, scene, slotKey) {
+    this.maxT = maxT; this.vpt = vpt; this.ipt = ipt; this.slotKey = slotKey;
+    this.count = 0; this.entries = new Array(maxT).fill(null);
+    this.pos = new Float32Array(maxT * vpt * 3);
+    this.nor = new Float32Array(maxT * vpt * 3);
+    this.col = new Float32Array(maxT * vpt * 3);
+    const idx = new Uint32Array(maxT * ipt);
+    for (let s = 0; s < maxT; s++) { const o = s * vpt, io = s * ipt; for (let i = 0; i < ipt; i++) idx[io + i] = template[i] + o; }
+    const g = new THREE.BufferGeometry();
+    const mk = (arr) => { const a = new THREE.BufferAttribute(arr, 3); a.setUsage(THREE.DynamicDrawUsage); return a; };
+    this.aPos = mk(this.pos); this.aNor = mk(this.nor); this.aCol = mk(this.col);
+    g.setAttribute('position', this.aPos);
+    g.setAttribute('normal', this.aNor);
+    g.setAttribute('aCol', this.aCol);
+    g.setIndex(new THREE.BufferAttribute(idx, 1));
+    g.setDrawRange(0, 0);
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), 2e7);   // 关闭视锥剔除（由四叉树自己剔除）
+    this.geo = g;
+    this.mesh = new THREE.Mesh(g, mat);
+    this.mesh.frustumCulled = false;
+    this.mesh.matrixAutoUpdate = false;
+    scene.add(this.mesh);
+    this.dMin = 1e9; this.dMax = -1;
+  }
+  _mark(s) { if (s < this.dMin) this.dMin = s; if (s > this.dMax) this.dMax = s; }
+  add(owner, res) {
+    if (this.count >= this.maxT) return false;
+    const s = this.count++;
+    this.entries[s] = owner; owner[this.slotKey] = s;
+    this._copyIn(s, res);
+    this._mark(s);
+    return true;
+  }
+  // 注意: res.pos 是「相对瓦片中心」的局部坐标 → 入批次时必须加回世界中心 (cx,cy,cz)；swap-remove 搬运时已是世界坐标
+  _copyIn(s, res) {
+    const o = s * this.vpt * 3, p = res.pos, cx = res.cx, cy = res.cy, cz = res.cz;
+    for (let i = 0, n = p.length; i < n; i += 3) { this.pos[o + i] = p[i] + cx; this.pos[o + i + 1] = p[i + 1] + cy; this.pos[o + i + 2] = p[i + 2] + cz; }
+    this.nor.set(res.nor, o); this.col.set(res.col, o);
+  }
+  _copySlot(dst, src) {
+    const d = dst * this.vpt * 3, s = src * this.vpt * 3, n = this.vpt * 3;
+    this.pos.copyWithin(d, s, s + n); this.nor.copyWithin(d, s, s + n); this.col.copyWithin(d, s, s + n);
+  }
+  removeSlot(owner) {
+    const s = owner[this.slotKey];
+    if (s == null || s < 0) { owner[this.slotKey] = -1; return; }
+    this._removeAt(s);
+  }
+  _removeAt(s) {
+    const last = --this.count;
+    const owner = this.entries[s];
+    if (owner) owner[this.slotKey] = -1;
+    if (s !== last) {
+      this._copySlot(s, last);
+      const moved = this.entries[last];
+      this.entries[s] = moved; this.entries[last] = null;
+      if (moved) moved[this.slotKey] = s;
+      this._mark(s); this._mark(last);
+    } else { this.entries[s] = null; this._mark(s); }
+  }
+  sweep(want) {
+    for (let s = this.count - 1; s >= 0; s--) {
+      const owner = this.entries[s];
+      if (!want(owner)) this._removeAt(s);
+    }
+  }
+  flush() {
+    if (this.dMax >= this.dMin) {
+      const start = this.dMin * this.vpt * 3, cnt = (this.dMax - this.dMin + 1) * this.vpt * 3;
+      for (const a of [this.aPos, this.aNor, this.aCol]) {
+        a.clearUpdateRanges(); a.addUpdateRange(start, cnt); a.needsUpdate = true;
+      }
+      this.geo.setDrawRange(0, this.count * this.ipt);
+      this.dMin = 1e9; this.dMax = -1;
+    }
+  }
+}
+
 export class TerrainV2 {
   constructor({ scene, world, R, cfg, env, workers = 3, quality = {} }) {
-    this.scene = scene;
-    this.world = world;
-    this.R = R;
-    this.cfg = cfg;
-    this.env = env;
+    this.scene = scene; this.world = world; this.R = R; this.cfg = cfg; this.env = env;
     this.seg = V2_SEG;
-    this.pxPerVertex = quality.pxPerVertex || 11;
+    this.pxPerVertex = quality.pxPerVertex || 12;
     this.maxLevel = quality.maxLevel || 15;
-    this.group = new THREE.Group();
-    this.group.name = 'v2-terrain';
+    this.maxTiles = quality.maxTiles || 380;
+    this.group = new THREE.Group(); this.group.name = 'v2-terrain';
     scene.add(this.group);
     this.nodes = new Map();
     this.leaves = [];
-    this.frame = 0;
-    this.lodScale = 1.6;
-    this.visTiles = 0;
-    this.pendingCount = 0;
-    this.builtPerFrame = 0;
-    this.lodMax = 3;
-    this._lastVis = 0;
-    this._doneQ = [];
-    this._jobs = new Map();
-    this._jobSeq = 0;
-    const u = { ...env, uDetail: { value: this._makeDetailTex() } };
+    this.frame = 0; this.lodScale = 1.6; this.lodMax = 3;
+    this.visTiles = 0; this.pendingCount = 0;
+    this._doneQ = []; this._jobs = new Map(); this._jobSeq = 0;
+    const u = { ...env, uPlanetR: { value: R }, uDetail: { value: this._makeDetailTex() } };
     this.uni = u;
     const mk = (back) => new THREE.ShaderMaterial({
-      uniforms: u, vertexShader: T_VERT, fragmentShader: T_FRAG,
+      uniforms: u, vertexShader: T_VERT, fragmentShader: T_FRAG, side: THREE.DoubleSide,
       polygonOffset: !!back, polygonOffsetFactor: back ? 2 : 0, polygonOffsetUnits: back ? 4 : 0,
-      side: THREE.DoubleSide,   // 裙边朝向随边不同, 双面省去逐边绕向判定 (M1 先稳)
     });
-    this.matMain = mk(false);
-    this.matBack = mk(true);
-    this.tileTris = this.seg * this.seg * 2;
-    // 视锥代理相机
+    this.matMain = mk(false); this.matBack = mk(true);
+    const NS = this.seg + 1;
+    this.vpt = NS * NS + 4 * NS;
+    this.ipt = this.seg * this.seg * 6 + 4 * this.seg * 6;
+    this.tileTris = this.ipt / 3;
+    const template = tileIndexTemplate(this.seg);
+    this.batchMain = new TileBatch(this.maxTiles, this.vpt, this.ipt, template, this.matMain, this.group, '_slotMain');
+    this.batchBack = new TileBatch(this.maxTiles, this.vpt, this.ipt, template, this.matBack, this.group, '_slotBack');
     this._cullCam = new THREE.PerspectiveCamera(60, 1, 1, 1e9);
-    this._frustum = new THREE.Frustum();
-    this._projM = new THREE.Matrix4();
+    this._frustum = new THREE.Frustum(); this._projM = new THREE.Matrix4();
     this._roots = [];
     for (let f = 0; f < 6; f++) this._roots.push(this._addNode(f, 0, 0, 0, null));
     // Worker 池
@@ -108,20 +190,19 @@ export class TerrainV2 {
             if (m.type === 'ready') { this._wReady++; return; }
             if (m.type === 'built' || m.type === 'fail') {
               const j = this._jobs.get(m.id); this._jobs.delete(m.id);
-              if (j && this._wBusy[j.wid] != null) this._wBusy[j.wid] = 0;
+              if (j && j.wid != null) this._wBusy[j.wid] = 0;
               if (m.type === 'built' && j) this._doneQ.push({ node: j.node, res: m.res });
               else if (j) j.node._job = -1;
             }
           };
-          w.onerror = (err) => { console.warn('[v2 tileworker] error', err && err.message); };
+          w.onerror = (err) => console.warn('[v2 tileworker] error', err && err.message);
           w.postMessage({ type: 'init', cfg, seg: this.seg });
           this.workers.push(w); this._wBusy.push(0);
         }
       }
-    } catch (e) { console.warn('[v2] workers unavailable, main-thread fallback', e && e.message); this.workers = []; }
+    } catch (e) { console.warn('[v2] workers unavailable', e && e.message); this.workers = []; }
   }
 
-  // 128² 可平铺细节噪声 (启动时生成一次, 0 字节文件): R=低频 fbm, G=高频颗粒, B=细点
   _makeDetailTex() {
     const S = 128, d = new Uint8Array(S * S * 4);
     const h = (x, y) => { let n = Math.imul(x, 374761393) + Math.imul(y, 668265263); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
@@ -136,10 +217,9 @@ export class TerrainV2 {
       const u = x / S, v = y / S, i = (y * S + x) * 4;
       const low = vn(u, v, 4, 11) * 0.55 + vn(u, v, 8, 23) * 0.30 + vn(u, v, 16, 37) * 0.15;
       const mid = vn(u, v, 24, 51) * 0.6 + vn(u, v, 48, 67) * 0.4;
-      const speck = h(x * 9 + 3, y * 7 + 5);
       d[i] = Math.round(clamp(low, 0, 1) * 255);
       d[i + 1] = Math.round(clamp(mid, 0, 1) * 255);
-      d[i + 2] = Math.round(speck * 255);
+      d[i + 2] = Math.round(h(x * 9 + 3, y * 7 + 5) * 255);
       d[i + 3] = 255;
     }
     const t = new THREE.DataTexture(d, S, S, THREE.RGBAFormat);
@@ -158,9 +238,9 @@ export class TerrainV2 {
     const size = this.R * span * (Math.PI / 2) * 0.9;
     const n = {
       key: face + ':' + level + ':' + tx + ':' + ty, face, level, tx, ty, parent,
-      children: null, mesh: null, cx, cy, cz, size, radius: size * 0.78,
+      children: null, cx, cy, cz, size, radius: size * 0.78,
       culled: false, proj: 0, hMax: parent ? parent.hMax : 0, hMin: parent ? parent.hMin : 0,
-      holdUntil: 0, _job: -1, _pend: -1,
+      holdUntil: 0, _job: -1, _built: false, _res: null, _slotMain: -1, _slotBack: -1, _leaf: false, _backFrame: -1,
     };
     this.nodes.set(n.key, n);
     return n;
@@ -175,7 +255,10 @@ export class TerrainV2 {
   }
   _removeSubtree(node) {
     if (node.children) { for (const c of node.children) this._removeSubtree(c); node.children = null; }
-    if (node.mesh) { this.group.remove(node.mesh); node.mesh.geometry.dispose(); node.mesh = null; }
+    if (node._slotMain >= 0) this.batchMain.removeSlot(node);
+    if (node._slotBack >= 0) this.batchBack.removeSlot(node);
+    if (node._job >= 0) { this._jobs.delete(node._job); node._job = -1; }
+    node._built = false; node._res = null;
     this.nodes.delete(node.key);
   }
   _merge(node) {
@@ -212,7 +295,7 @@ export class TerrainV2 {
       for (let i = 0; i < 4; i++) this._eval(node.children[i], camPos, fovK, out);
       return;
     }
-    if (node.level < Math.min(this.maxLevel, this.lvlCap) && node.proj > T && node.mesh) {
+    if (node.level < Math.min(this.maxLevel, this.lvlCap) && node.proj > T && node._built) {
       this._split(node);
       for (let i = 0; i < 4; i++) this._eval(node.children[i], camPos, fovK, out);
       return;
@@ -243,47 +326,50 @@ export class TerrainV2 {
     this.leaves = out;
     this.frame++;
 
-    // 回收 Worker 结果 (每帧最多 4 个)
+    // 回收 Worker 结果（不建 Mesh，只存数据）
     let nC = 0;
-    while (this._doneQ.length && nC < 4) {
+    while (this._doneQ.length && nC < 6) {
       const e = this._doneQ.shift(), nd = e.node;
-      if (this.nodes.get(nd.key) !== nd || nd.mesh) { nC++; continue; }
-      const r = e.res;
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
-      g.setAttribute('normal', new THREE.BufferAttribute(r.nor, 3));
-      g.setAttribute('aCol', new THREE.BufferAttribute(r.col, 3));
-      g.setIndex(new THREE.BufferAttribute(r.idx, 1));
-      g.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), nd.radius + r.hMax + 600);
-      const mesh = new THREE.Mesh(g, this.matMain);
-      mesh.position.set(r.cx, r.cy, r.cz);
-      mesh.matrixAutoUpdate = false; mesh.updateMatrix();
-      mesh.visible = false; mesh.frustumCulled = false;
-      this.group.add(mesh);
-      nd.mesh = mesh; nd.hMax = r.hMax; nd.hMin = r.hMin;
+      if (this.nodes.get(nd.key) !== nd || nd._built) { nC++; continue; }
+      nd._built = true; nd._res = e.res; nd.hMax = e.res.hMax; nd.hMin = e.res.hMin;
       nd.holdUntil = this.frame + 35;
       nC++;
     }
 
-    // 可见性: 叶子有网格 → 主材质; 叶子缺网格 → 最近有网格祖先用兜底材质垫底 (深度劣后)
-    for (const n of this.nodes.values()) if (n.mesh) n.mesh.visible = false;
-    let vis = 0;
+    // 叶子标记: 先清上一帧叶子的标志（已拆分/合并的旧叶子不能残留 _leaf=true → 否则批次里留幽灵瓦片）
+    if (this._prevLeaves) for (let i = 0; i < this._prevLeaves.length; i++) this._prevLeaves[i]._leaf = false;
+    for (let i = 0; i < out.length; i++) { const n = out[i]; n._leaf = !n.culled; }
+    this._prevLeaves = out;
+
+    // 主批次: 可见且已建成的叶子
+    for (let i = 0; i < out.length; i++) {
+      const n = out[i];
+      if (n._leaf && n._built && n._slotMain < 0) {
+        if (this.batchMain.count >= this.maxTiles - 1) break;
+        this.batchMain.add(n, n._res);
+      }
+    }
+    this.batchMain.sweep((n) => n._leaf && n._built);
+
+    // 兜底批次: 缺网格的叶子 → 最近已建成祖先垫底（单一槽位，多次引用只占一个）
     const pend = [];
     for (let i = 0; i < out.length; i++) {
       const n = out[i];
-      if (n.culled) continue;
-      if (n.mesh) { n.mesh.visible = true; if (n.mesh.material !== this.matMain) n.mesh.material = this.matMain; vis++; }
-      else {
-        let p = n.parent;
-        while (p && !p.mesh) p = p.parent;
-        if (p) { p.mesh.visible = true; if (p.mesh.material !== this.matBack) p.mesh.material = this.matBack; }
-        if (n._job < 0) pend.push(n);
-      }
+      if (!n._leaf || n._built) continue;
+      let p = n.parent;
+      while (p && !p._built) p = p.parent;
+      if (p) { p._backFrame = this.frame; if (p._slotBack < 0) this.batchBack.add(p, p._res); }
+      if (n._job < 0) pend.push(n);
     }
+    this.batchBack.sweep((n) => n._backFrame === this.frame);
+    this.batchMain.flush(); this.batchBack.flush();
+
+    let vis = 0;
+    for (let i = 0; i < out.length; i++) { const n = out[i]; if (n._leaf && n._built && n._slotMain >= 0) vis++; }
     this.visTiles = vis;
     this.pendingCount = pend.length + this._jobs.size;
 
-    // 派发构建: 按投影从大到小
+    // 派发构建（投影大的优先）
     pend.sort((a, b) => b.proj - a.proj);
     for (let i = 0; i < pend.length; i++) {
       const n = pend[i];
@@ -296,16 +382,15 @@ export class TerrainV2 {
       this.workers[wid].postMessage({ type: 'build', id, face: n.face, level: n.level, tx: n.tx, ty: n.ty });
     }
 
-    // 瓦片数预算反馈 (慢速)
-    const pv = pend.length;
+    // 瓦片数预算反馈（慢速）
     if (vis > 185) this.lodScale = Math.min(this.lodScale * 1.035, this.lodMax);
-    else if (vis < 95 && pv <= 4) this.lodScale = Math.max(this.lodScale * 0.995, 1);
-    this._lastVis = vis;
-    this.builtPerFrame = nC;
-    if (this._jobs.size > 400) { for (const [id, j] of this._jobs) { j.node._job = -1; this._jobs.delete(id); } }
+    else if (vis < 95 && pend.length <= 4) this.lodScale = Math.max(this.lodScale * 0.995, 1);
   }
 
   stats() {
-    return { tiles: this.leaves.length, vis: this.visTiles, pending: this.pendingCount, lod: +this.lodScale.toFixed(2), tris: this.visTiles * this.tileTris };
+    return {
+      tiles: this.leaves.length, vis: this.visTiles, pending: this.pendingCount, lod: +this.lodScale.toFixed(2),
+      tris: (this.batchMain.count + this.batchBack.count) * this.tileTris, main: this.batchMain.count, back: this.batchBack.count,
+    };
   }
 }

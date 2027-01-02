@@ -17,6 +17,26 @@ export const FACES = [
   { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] },
 ];
 export const V2_SEG = 16;
+// 瓦片索引模板 (所有瓦片顶点数/拓扑一致 → 一个模板 + 顶点偏移即得任意槽位索引; 供 v2 合并批次共享索引)
+export function tileIndexTemplate(seg = V2_SEG) {
+  const N = seg + 1, ipt = seg * seg * 6 + 4 * seg * 6;
+  const idx = new Uint32Array(ipt);
+  let q = 0;
+  for (let j = 0; j < seg; j++) for (let i = 0; i < seg; i++) {
+    const a = j * N + i, b = a + 1, c = a + N, d = c + 1;
+    idx[q++] = a; idx[q++] = b; idx[q++] = c; idx[q++] = b; idx[q++] = d; idx[q++] = c;
+  }
+  const nV = N * N;
+  const edgeIdx = (e, t) => (e === 0 ? t : e === 1 ? t * N + seg : e === 2 ? seg * N + t : t * N);
+  for (let e = 0; e < 4; e++) {
+    const base = nV + e * N;
+    for (let t = 0; t < seg; t++) {
+      const a = base + t, b = a + 1, c = edgeIdx(e, t), d = edgeIdx(e, t + 1);
+      idx[q++] = c; idx[q++] = d; idx[q++] = a; idx[q++] = d; idx[q++] = b; idx[q++] = a;
+    }
+  }
+  return idx;
+}
 
 export function createTileGen(cfg, seg = V2_SEG) {
   const world = createWorld(cfg);
@@ -61,7 +81,6 @@ export function createTileGen(cfg, seg = V2_SEG) {
     const pos = new Float32Array(totV * 3);
     const nor = new Float32Array(totV * 3);
     const col = new Float32Array(totV * 3);
-    const idx = new Uint32Array(seg * seg * 6 + 4 * seg * 6);
     let hMax = -1e9, hMin = 1e9;
     const cdir = [cwx, cwy, cwz];
     // 内顶点
@@ -97,13 +116,6 @@ export function createTileGen(cfg, seg = V2_SEG) {
         col[k * 3 + 2] = lum + (cb - lum) * 0.93;
       }
     }
-    // 索引 (主网格)
-    let q = 0;
-    for (let j = 0; j < seg; j++) for (let i = 0; i < seg; i++) {
-      const a = j * N + i, b = a + 1, c = a + N, d = c + 1;
-      idx[q++] = a; idx[q++] = b; idx[q++] = c;
-      idx[q++] = b; idx[q++] = d; idx[q++] = c;
-    }
     // 裙边: 4 边复制下垂 (沿径向向内 skirtD) → 吸收相邻层级高差
     const skirtD = clamp(span * (Math.PI / 2) * R * 0.05, 8, 420);
     const edgeIdx = (e, t) => (e === 0 ? t : e === 1 ? t * N + seg : e === 2 ? seg * N + t : t * N);
@@ -117,14 +129,8 @@ export function createTileGen(cfg, seg = V2_SEG) {
         nor[k2 * 3] = nor[k * 3]; nor[k2 * 3 + 1] = nor[k * 3 + 1]; nor[k2 * 3 + 2] = nor[k * 3 + 2];
         col[k2 * 3] = col[k * 3]; col[k2 * 3 + 1] = col[k * 3 + 1]; col[k2 * 3 + 2] = col[k * 3 + 2];
       }
-      for (let t = 0; t < seg; t++) {
-        const a = base + t, b = a + 1, c = edgeIdx(e, t), d = edgeIdx(e, t + 1);
-        // 双面: 裙边朝向随边不同, 材质对裙边用 DoubleSide 太贵 → 直接输出两组反向三角形以外? 保持单面并依赖 winding:
-        idx[q++] = c; idx[q++] = d; idx[q++] = a;
-        idx[q++] = d; idx[q++] = b; idx[q++] = a;
-      }
     }
-    return { pos, nor, col, idx, hMax, hMin, cx: cxW, cy: cyW, cz: czW, skirtD };
+    return { pos, nor, col, hMax, hMin, cx: cxW, cy: cyW, cz: czW, skirtD };
   }
   return { build, R, seg };
 }

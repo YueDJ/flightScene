@@ -16,7 +16,7 @@ self.onmessage = (e) => {
   if (m.type === 'build' && gen) {
     try {
       const res = gen.build(m.face, m.level, m.tx, m.ty);
-      self.postMessage({ type: 'built', id: m.id, res }, [res.pos.buffer, res.nor.buffer, res.col.buffer, res.idx.buffer]);
+      self.postMessage({ type: 'built', id: m.id, res }, [res.pos.buffer, res.nor.buffer, res.col.buffer]);
     } catch (err) {
       self.postMessage({ type: 'fail', id: m.id, err: String(err && err.message || err) });
     }
