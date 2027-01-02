@@ -257,3 +257,10 @@
 - **运行时**：`v2.html` + `src/v2/main.js`（无后处理/无阴影/无程序噪声）：自定义球面网格 160×80（25.6k 三角）、顶点着色器高度位移 + 高度图差分法线、片元 = 烘焙反照率 × 简单日照明 + 边缘大气/晨昏暖边 + ACES；星空 Points、太阳光晕 billboard；轨道相机（旋转/缩放/自转）。
 - **实测（无头 Chrome + SwiftShader 软件渲染）**：三角 25,602 · draw call 3 · 数据 0.40MB · 60fps。调试参数：`?spin=0`、`?dbg=alb|ndl|n|uv|flat`。
 - **下一步（M1）**：烘焙分层细节瓦片（16bit 高程 + 群系/反照率 + 预烘光照）→ 运行时四叉树瓦片池（共享材质/无逐瓦片贴图）→ 飞行模式接入（飞行模型/相机/HUD 从 m1 迁移）→ 海洋/天空贴图化 → 植被 chunk + impostor → 场景包系统。
+
+### M1 — 飞行模式 + v2 地形流送（已完成，2027-01-02）
+- 新增 `src/v2/tilegen.js`（16×16 瓦片生成，世界采样 = 现有确定性 worldgen；含 4 边裙边 12 列顶点；无每瓦片贴图/材质）与 `src/v2/tileworker.js`（Worker 池 3 个，结果 transferable）。单瓦片构建 ~11–22ms（Worker 内）。
+- 新增 `src/v2/terrain.js`（`TerrainV2`）：四叉树 + 可见性/地平线剔除 + 共享双材质（`matMain` / 兜底 `matBack` polygonOffset，双面以吸收裙边朝向）+ 慢速瓦片预算反馈（vis>185 加粗 / vis<95 细化）+ 裙边防缝；片元 = 顶点色 × 1 张 128² 共享 detail 贴图 + 日照明/半球环境 + 空气透视（零程序噪声、零阴影贴图、含 logdepth）。
+- `src/v2/main.js` 升 M1：M0 轨道行星（保留）+ 按 V/Enter 进入飞行（轨道点或 `?mode=fly&lat=&lon=&alt=&hdg=`）：M20b 简化观光飞行（A/D/W/S/Shift/Q，地形跟随 AGL≥120m）、追尾相机（坡度微倾、FOV 速度感）、`src/aircraft.js` 原 Cessna 模型（DirectionalLight+HemisphereLight 照明）、贴图化渐变天空（太阳光晕）+ 低模海面（96×48 球，菲涅尔+高光）、错误/退回轨道 V。
+- 实测（无头 SwiftShader 软件渲染，1280×720，北冥峰林 800m）：**60fps** · 三角 **76–125k** · draw call **247–268** · 可见瓦片 148–169 · pending 3 s 内清零 · 零报错。数据仍 0.40MB。
+- 下一里程碑 M2：瓦片批处理降 draw call（≤120）→ 烘焙细节瓦片/地表贴图提升近景真实感 → 树（chunk+impostor）与地标/奇观场景包 → 巡航/发现/图鉴/HUD 迁移 → 预算面板与后台模式。
