@@ -13,14 +13,9 @@ const CELL_M = (Math.PI / 2 * 6371000) / N;
 const NK = 4;                               // 实树种类 (针叶/阔叶/白桦/灌丛)
 const K_BOULDER = 4, K_FLOWER = 5, K_IMP_C = 6, K_IMP_B = 7;
 const KALL = 8;
-const CAPS = [16000, 20000, 11000, 5000, 3200, 4200, 30000, 30000];
-// 严格不相交带 (相邻带共享半径, 同格永不被两条带同时写入 → 无来回改写/闪烁):
-//   0–2000m 实树 (22m 子格 3×3, 容量覆盖全部格子不饱和); 2000–6800m 树列卡片 (每 66m 格 1 张, 4 株一排); 6.8km 外 2 格抽样
-const BANDS = [
-  { r: 2000, st: 1, k: 1.0, sub: 3 },
-  { r: 6800, st: 1, k: 1.0, sub: 1, imp: true },
-  { r: 11000, st: 2, k: 1.0, sub: 1, imp: true },
-];
+const CAPS = [24000, 36000, 14000, 6000, 3200, 4200, 40000, 40000];
+// 带半径随飞行高度/前视动态生成 (见 update/_scanGen): 实树带半径 rReal 随 AGL 扩张, 场心向航向前方偏移 lead (预渲染即将飞过的区域);
+// 严格不相交带: 实树(22m 子格) → 3 平面树列卡片(st1, 含俯视树冠面) → st2 → st4 远带. 各带同哈希/同色公式, 不会变色/闪烁.
 const TREE_SC = 1.8;        // 实树整体尺度倍率 (史前巨木)
 // 卡片用树种基色 (与实树顶点色同源, 再线性化 pow 1.87) — 使卡片与实树同亮度/同色相
 const CARD_BASE = {
@@ -143,13 +138,13 @@ function makeGeos() {
   const broad = buildGeo([
     { geo: new THREE.CylinderGeometry(0.22, 0.42, 3.3, 5, 1, true), pos: V3(0, 1.65, 0), color: [0.29, 0.22, 0.15] },
     { geo: new THREE.IcosahedronGeometry(1.95, 0), pos: V3(0.10, 4.25, 0.05), scale: V3(1.25, 0.88, 1.15), color: [0.33, 0.43, 0.25], smooth: true, grad: [0.66, 1.08] },
-    { geo: new THREE.IcosahedronGeometry(1.45, 0), pos: V3(-0.55, 5.05, 0.30), scale: V3(1.08, 0.86, 1.02), color: [0.37, 0.47, 0.27], smooth: true, grad: [0.74, 1.10] },
+    { geo: new THREE.OctahedronGeometry(1.55, 0), pos: V3(-0.55, 5.05, 0.30), scale: V3(1.08, 0.86, 1.02), color: [0.37, 0.47, 0.27], smooth: true, grad: [0.74, 1.10] },
   ]);
   // ③ 白桦: 纤细白干 + 修长浅黄绿冠 (50 三角)
   const birch = buildGeo([
     { geo: new THREE.CylinderGeometry(0.11, 0.19, 4.4, 5, 1, true), pos: V3(0, 2.2, 0), color: [0.80, 0.79, 0.72] },
     { geo: new THREE.IcosahedronGeometry(1.30, 0), pos: V3(0.06, 5.35, 0.04), scale: V3(1.0, 1.12, 1.0), color: [0.35, 0.46, 0.26], smooth: true, grad: [0.70, 1.08] },
-    { geo: new THREE.IcosahedronGeometry(0.95, 0), pos: V3(-0.10, 6.45, -0.05), scale: V3(1.0, 1.0, 1.0), color: [0.41, 0.51, 0.29], smooth: true, grad: [0.80, 1.10] },
+    { geo: new THREE.OctahedronGeometry(1.05, 0), pos: V3(-0.10, 6.45, -0.05), scale: V3(1.0, 1.0, 1.0), color: [0.41, 0.51, 0.29], smooth: true, grad: [0.80, 1.10] },
   ]);
   // ④ 灌丛: 扰动压扁球 (20 三角)
   const bush = buildGeo([
@@ -248,19 +243,30 @@ void main() {
   gl_FragColor = vec4(lit, 1.0);
 }`;
 
-// 交叉面片卡片: 两片互相垂直的方片 (宽 1 高 1, 底在 y=0); u0..u1 为图集横向区间
-function makeCardGeo(u0, u1) {
+// 3 平面卡片: 两片竖直交叉面片 (侧视) + 一片水平树冠面 (俯视) — 高空俯视时也能看到成片树冠
+// u0..u1: 侧视图集横向区间; t0..t1: 俯视树冠图集横向区间 (垂直条带在 v∈[0, topV])
+function makeCardGeo(u0, u1, t0, t1) {
   const P = [], Nn = [], C = [], U = [], I = [];
-  const addQuad = (ax, az) => {
+  const V0 = 0.3334;   // 下 1/3 为俯视树冠区, 上 2/3 为侧视树带
+  const addQuadV = (ax, az) => {
     const pts = [[-0.5 * ax, 0, -0.5 * az], [0.5 * ax, 0, 0.5 * az], [0.5 * ax, 1, 0.5 * az], [-0.5 * ax, 1, -0.5 * az]];
-    const uvs = [[u0, 0], [u1, 0], [u1, 1], [u0, 1]];
+    const uvs = [[u0, V0], [u1, V0], [u1, 1], [u0, 1]];
     const base = P.length / 3;
     for (let i = 0; i < 4; i++) {
       P.push(pts[i][0], pts[i][1], pts[i][2]); Nn.push(0, 1, 0); C.push(1, 1, 1); U.push(uvs[i][0], uvs[i][1]);
     }
     I.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
-  addQuad(1, 0); addQuad(0, 1);
+  addQuadV(1, 0); addQuadV(0, 1);
+  // 水平树冠面: y 在 0.42..0.98, 覆盖 w×0.86w
+  {
+    const y = 0.70, s = 0.44, az = 0.40;
+    const pts = [[-s, y, -az], [s, y, -az], [s, y, az], [-s, y, az]];
+    const uvs = [[t0, 0.0], [t1, 0.0], [t1, V0], [t0, V0]];
+    const base = P.length / 3;
+    for (let i = 0; i < 4; i++) { P.push(pts[i][0], pts[i][1], pts[i][2]); Nn.push(0, 1, 0); C.push(1, 1, 1); U.push(uvs[i][0], uvs[i][1]); }
+    I.push(base, base + 1, base + 2, base, base + 2, base + 3);
+  }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
@@ -271,21 +277,19 @@ function makeCardGeo(u0, u1) {
 }
 // 程序化树冠图集 (256×128): 近白「明暗着色图」(R/G/B≈0.5–0.98) × 实例色(线性化树种色) → 与实树同色同亮度
 function makeTreeAtlas() {
-  const W = 256, H = 128, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const W = 256, H = 192, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
   const g = cv.getContext('2d');
   g.clearRect(0, 0, W, H);
-  // 左半: 云杉一排 4 株 (清晰剪影, 株间留空, 近白明暗图 × 线性树种色)
+  // —— 上 2/3 (canvas y 0..128): 侧视树列 (左半 4 株云杉, 右半 4 株阔叶), 株间透明 ——
   {
     const base = 124;
     const trees = [[18, 66, 13], [47, 90, 15], [77, 62, 13], [105, 84, 14]];
     for (const [cx, hh, w0] of trees) {
       g.fillStyle = '#7a6c58'; g.fillRect(cx - 1.5, base - 10, 3, 10);
-      const tiers = 4;
-      for (let i = 0; i < tiers; i++) {
-        const f = i / tiers;
+      for (let i = 0; i < 4; i++) {
+        const f = i / 4;
         const w = w0 * (1 - f * 0.58);
-        const yB = base - 8 - f * hh * 0.80;
-        const yT = yB - hh * 0.34;
+        const yB = base - 8 - f * hh * 0.80, yT = yB - hh * 0.34;
         const gr = g.createLinearGradient(cx - w, 0, cx + w, 0);
         gr.addColorStop(0, '#87947e'); gr.addColorStop(0.45, '#edf2e2'); gr.addColorStop(1, '#74826a');
         g.fillStyle = gr;
@@ -293,7 +297,6 @@ function makeTreeAtlas() {
       }
     }
   }
-  // 右半: 阔叶一排 4 株 (团冠 + 细干, 株间留空)
   {
     const base = 124;
     const trees = [[146, 58, 12.5], [174, 84, 14], [202, 54, 12], [231, 78, 13.5]];
@@ -306,6 +309,34 @@ function makeTreeAtlas() {
         gr.addColorStop(0, '#f7f9ee'); gr.addColorStop(0.6, '#cfd9bc'); gr.addColorStop(1, '#7d8c66');
         g.fillStyle = gr; g.beginPath(); g.arc(cx + dx, dy, rr, 0, Math.PI * 2); g.fill();
       }
+    }
+  }
+  // —— 下 1/3 (canvas y 128..192): 俯视树冠 (左半针叶星芒团, 右半阔叶圆团+空隙) ——
+  {
+    const y0 = 160, cyH = 32;
+    // 针叶俯视: 一簇星形 (左半 x 0..128)
+    const centers = [[20, 160, 14], [48, 156, 16], [78, 162, 13], [104, 157, 15], [64, 172, 11], [34, 174, 9], [94, 175, 10]];
+    for (const [cx, cy, r] of centers) {
+      const gr = g.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
+      gr.addColorStop(0, '#eef3e2'); gr.addColorStop(0.55, '#b9c7a4'); gr.addColorStop(1, '#6c7c5c');
+      g.fillStyle = gr;
+      g.beginPath();
+      for (let p = 0; p < 10; p++) {
+        const a = (p / 10) * Math.PI * 2, rr = p % 2 ? r * 0.58 : r;
+        const x = cx + Math.cos(a) * rr, y = cy + Math.sin(a) * rr * 0.9;
+        if (p === 0) g.moveTo(x, y); else g.lineTo(x, y);
+      }
+      g.closePath(); g.fill();
+    }
+    // 阔叶俯视: 圆团簇 (右半 x 128..256)
+    const blobs = [[146, 160, 15], [174, 156, 17], [204, 162, 14], [232, 157, 16], [160, 176, 11], [190, 174, 12], [220, 176, 11], [246, 172, 9]];
+    for (const [cx, cy, r] of blobs) {
+      const gr = g.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
+      gr.addColorStop(0, '#f6f8ec'); gr.addColorStop(0.6, '#cdd8ba'); gr.addColorStop(1, '#7a8a64');
+      g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
+      // 树冠内的暗缝 (避免糊成一片)
+      g.strokeStyle = 'rgba(70,84,58,0.55)'; g.lineWidth = 1.4;
+      g.beginPath(); g.arc(cx + r * 0.15, cy + r * 0.1, r * 0.55, 0.4, 2.2); g.stroke();
     }
   }
   const t = new THREE.CanvasTexture(cv);
@@ -363,7 +394,7 @@ export class ForestV2 {
       let geo, m;
       if (k <= NK) { geo = geos[k]; m = mat; }
       else if (k === K_FLOWER) { geo = makeCardGeo(0, 1); m = matFlower; }
-      else { geo = makeCardGeo(k === K_IMP_C ? 0 : 0.5, k === K_IMP_C ? 0.5 : 1); m = matImp; }
+      else { geo = k === K_IMP_C ? makeCardGeo(0, 0.5, 0, 0.5) : makeCardGeo(0.5, 1, 0.5, 1); m = matImp; }
       const im = new THREE.InstancedMesh(geo, m, CAPS[k]);
       im.count = 0; im.frustumCulled = false; im.matrixAutoUpdate = false;
       im.castShadow = k <= K_BOULDER;   // 近景树/巨石投影 (花与远景卡片不投)
@@ -379,6 +410,7 @@ export class ForestV2 {
     this._qB = new THREE.Quaternion(); this._qY = new THREE.Quaternion(); this._qT = new THREE.Quaternion(); this._qTilt = new THREE.Quaternion(); this._eul = new THREE.Euler();
     this._mB = new THREE.Matrix4(); this._m4 = new THREE.Matrix4(); this._vP = new THREE.Vector3(); this._vS = new THREE.Vector3();
     this._yAxis = new THREE.Vector3(0, 1, 0);
+    this._fw = new THREE.Vector3();
   }
   _makeCell(face, i, j) {
     const u0 = ((i + 0.5) / N) * 2 - 1, v0 = ((j + 0.5) / N) * 2 - 1;
@@ -422,27 +454,41 @@ export class ForestV2 {
   }
   update(camera, force = false) {
     const camPos = camera.position, cd = camPos.length(), alt = cd - this.R;
-    if (alt > 5200) { if (this.group.visible) this.group.visible = false; this._build = null; return; }
+    if (alt > 9000) { if (this.group.visible) this.group.visible = false; this._build = null; return; }
     if (!this.group.visible) this.group.visible = true;
     const inv = 1 / cd, gx = camPos.x * inv, gy = camPos.y * inv, gz = camPos.z * inv;
-    if (force) { this._resetAll(); this._lastDir.set(gx, gy, gz); this._hasLast = true; }
+    // ---- 预渲染策略 (M18): 场心向航向前方偏移 lead, 实树半径随 AGL 扩张, 保证画面里(尤其前方即将飞到)都是实树/近卡 ----
+    const fw = this._fw;
+    camera.getWorldDirection(fw);
+    const fd = fw.x * gx + fw.y * gy + fw.z * gz;
+    fw.x -= gx * fd; fw.y -= gy * fd; fw.z -= gz * fd;
+    const fl = fw.length();
+    if (fl > 1e-4) fw.multiplyScalar(1 / fl); else fw.set(0, 0, 0);
+    let gh = 0;
+    try { gh = this.world.heightAt(Math.asin(clamp(gy, -1, 1)) * R2, Math.atan2(gx, gz) * R2); } catch (_) { /* */ }
+    const agl = Math.max(40, alt - Math.max(0, gh));
+    const lead = clamp(agl * 0.85, 450, 2600);
+    let cx = gx * this.R + fw.x * lead, cy = gy * this.R + fw.y * lead, cz = gz * this.R + fw.z * lead;
+    const cl = Math.hypot(cx, cy, cz) || 1; cx /= cl; cy /= cl; cz /= cl;
+    const rReal = clamp(1700 + agl * 0.60, 2000, 3000);
+    if (force) { this._resetAll(); this._lastDir.set(cx, cy, cz); this._hasLast = true; }
     let drifted = false;
     if (this._build) {
-      const dx = (gx - this._build.gx) * this.R, dy = (gy - this._build.gy) * this.R, dz = (gz - this._build.gz) * this.R;
-      drifted = (dx * dx + dy * dy + dz * dz) > 150 * 150;   // 扫描锚点漂移容忍 (避免长扫描被反复打断)
+      const dx = (cx - this._build.gx) * this.R, dy = (cy - this._build.gy) * this.R, dz = (cz - this._build.gz) * this.R;
+      drifted = (dx * dx + dy * dy + dz * dz) > 150 * 150;
       if (drifted) this._build = null;
     }
     if (!this._build) {
       let moved = drifted || force;
       if (!moved && this._hasLast) {
-        const dx = (gx - this._lastDir.x) * this.R, dy = (gy - this._lastDir.y) * this.R, dz = (gz - this._lastDir.z) * this.R;
+        const dx = (cx - this._lastDir.x) * this.R, dy = (cy - this._lastDir.y) * this.R, dz = (cz - this._lastDir.z) * this.R;
         moved = (dx * dx + dy * dy + dz * dz) > 24 * 24;
       }
       if (!moved) return;
-      const b = { gx, gy, gz }; b.gen = this._scanGen(gx, gy, gz); this._build = b; this.pending = true;
+      const b = { gx: cx, gy: cy, gz: cz, rReal }; b.gen = this._scanGen(cx, cy, cz, rReal); this._build = b; this.pending = true;
     }
     const b = this._build, t0 = performance.now();
-    const budget = this.cache.size < 15000 ? 6 : 3;   // 首次预热带放宽, 之后 3ms/帧
+    const budget = this.cache.size < 20000 ? 8 : 3;
     let r = b.gen.next();
     while (!r.done && performance.now() - t0 < budget) r = b.gen.next();
     if (r.done) { this._build = null; this._lastDir.set(b.gx, b.gy, b.gz); this._hasLast = true; this.pending = false; if (this.cache.size > 200000) this.cache.clear(); }
@@ -488,8 +534,16 @@ export class ForestV2 {
   }
   _freeCell(key, rec) { for (const sl of rec.slots) this._removeSlot(sl.k, sl); this.active.delete(key); }
 
-  *_scanGen(gx, gy, gz) {
-    const R = this.R, cache = this.cache, bands = BANDS;
+  *_scanGen(gx, gy, gz, rReal) {
+    const R = this.R, cache = this.cache;
+    // 动态带 (不相交): 实树 0..rReal(22m 子格) → 卡片 rReal..rCard → 卡片 st2 → 卡片 st4 远带(20km)
+    const rCard = Math.max(rReal + 4200, 6800);
+    const bands = [
+      { r: rReal, st: 1, sub: 3 },
+      { r: rCard, st: 1, sub: 1, imp: true },
+      { r: 12000, st: 2, sub: 1, imp: true },
+      { r: 16000, st: 4, sub: 1, imp: true },
+    ];
     const fuv = dirToFace(gx, gy, gz, this._tf);
     const i0 = Math.floor((fuv.u + 1) * 0.5 * N), j0 = Math.floor((fuv.v + 1) * 0.5 * N);
     const dir = { x: 0, y: 0, z: 0 };
@@ -632,7 +686,7 @@ export class ForestV2 {
             faceUVToDir(fuv.face, u0, v0, dir);
             const dt = dir.x * gx + dir.y * gy + dir.z * gz;
             if (dt < angC || dt >= angPrev) continue;
-            if (band.k < 0.999 && hash3(i, j, fuv.face * 31 + 71) > band.k) continue;
+            if (band.k !== undefined && band.k < 0.999 && hash3(i, j, fuv.face * 31 + 71) > band.k) continue;
             const key = (fuv.face * N + i) * N + j;
             const old = this.active.get(key);
             if (old && old.bi === bi) continue;
