@@ -3,7 +3,8 @@
 const DEG = Math.PI / 180;
 
 export class WorldMap {
-  constructor({ airports = [], places = [], wonders = [], onPick = null, onPickWonder = null }) {
+  constructor({ airports = [], places = [], wonders = [], onPick = null, onPickWonder = null, mapUrl = './world/aurelia_map.png' }) {
+    this.mapUrl = mapUrl;
     this.airports = airports;
     this.places = places;
     // M32: 奇观标记 (wonders 带 cx/cy/cz 单位方向 → 转经纬度)
@@ -40,7 +41,7 @@ export class WorldMap {
     this.ctx = this.canvas.getContext('2d');
     const img = new Image();
     img.onload = () => { this.img = img; if (this.open) this._draw(); };
-    img.src = './world/aurelia_map.png';
+    img.src = this.mapUrl;
 
     this.canvas.addEventListener('wheel', (e) => {
       e.preventDefault();

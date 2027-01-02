@@ -8,10 +8,16 @@ import { AudioEngine } from '../world/audio.js';
 import { buildSpots } from '../world/spots.js';
 import { Discover } from '../world/discover.js';
 import { buildRoutes, ScenicTour } from '../world/tour.js';
+import { WorldMap } from '../world/worldmap.js';
+import { createLandmarks } from '../world/landmarks.js';
+import { buildAirstrips } from '../world/airstrip.js';
+import { createSettlements } from '../world/settlements.js';
+import { createRiverOverlay } from '../world/riveroverlay.js';
+import { createRoadOverlay } from '../world/roadoverlay.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M3';
+const BUILD = 'v2-M4';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 
 function latLonDir(lat, lon, out) {
@@ -56,7 +62,7 @@ function makeTileNoise(S, seed, oct) {
 const LOGV = '#include <common>\n#include <logdepthbuf_pars_vertex>\n';
 const LOGV_MAIN = '#include <logdepthbuf_vertex>\n';
 
-const PLANET_VERT = `uniform sampler2D uHeight; uniform float uR, uHMax; uniform vec2 uTexel;
+const PLANET_VERT = `${LOGV}uniform sampler2D uHeight; uniform float uR, uHMax; uniform vec2 uTexel;
 varying vec2 vUv; varying vec3 vN, vW;
 void main() {
   float h = texture2D(uHeight, uv).r;
@@ -77,28 +83,81 @@ void main() {
   vN = normalize(position - east * (dE * 5.0) - north * (dN * 5.0));
   vUv = uv; vW = p;
   gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
+  #include <logdepthbuf_vertex>
 }`;
-const PLANET_FRAG = `uniform sampler2D uAlbedo;
+const PLANET_FRAG = `#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform sampler2D uAlbedo; uniform sampler2D uCloud;
 uniform vec3 uSunDir, uCamPos, uZen, uHor, uSunCol, uAtmo;
-uniform float uExposure; uniform float uDbg;
+uniform float uExposure; uniform float uTime; uniform float uDbg;
 varying vec2 vUv; varying vec3 vN, vW;
 void main() {
+  #include <logdepthbuf_fragment>
   vec3 alb = texture2D(uAlbedo, vUv).rgb;
   vec3 n = normalize(vN);
   if (uDbg > 0.5 && uDbg < 1.5) { gl_FragColor = vec4(alb, 1.0); return; }
   if (uDbg > 1.5) { gl_FragColor = vec4(vec3(clamp(dot(n, uSunDir) * 0.5 + 0.5, 0.0, 1.0)), 1.0); return; }
+  vec3 up = normalize(vW);
   vec3 V = normalize(uCamPos - vW);
   float ndl = dot(n, uSunDir);
   float day = smoothstep(-0.15, 0.28, ndl);
+  float seaK = smoothstep(1.35, 1.9, alb.b / max(alb.r, 0.02)) * step(0.55, alb.b) * (1.0 - smoothstep(0.03, 0.08, alb.g - alb.b * 0.55));
+  // 云层: 256² 可平铺云噪声 (u 周期整数倍 → 经度无缝), 两频叠加 + 朝日偏移明暗
+  vec2 cuv = vec2(atan(up.x, up.z) * 0.15915494 + 0.5, 0.5 + asin(clamp(up.y, -1.0, 1.0)) * 0.31830989);
+  vec2 cdr = vec2(uTime * 0.0021, uTime * 0.0006);
+  float cl1 = texture2D(uCloud, vec2(cuv.x * 6.0, cuv.y * 3.0) + cdr).r;
+  float cl2 = texture2D(uCloud, vec2(cuv.x * 14.0, cuv.y * 7.0) + cdr * 1.7 + 0.37).g;
+  float cdens = smoothstep(0.52, 0.74, cl1 * 0.66 + cl2 * 0.34);
+  float cl3 = texture2D(uCloud, vec2(cuv.x * 6.0, cuv.y * 3.0) + cdr + vec2(0.012, 0.006)).r;
+  float clit = clamp(0.58 + (cl1 - cl3) * 3.0 + (cl2 - 0.5) * 0.3, 0.0, 1.0);
+  vec3 ccol = mix(mix(uHor * 0.50, uZen * 0.45, 0.35), vec3(0.93, 0.94, 0.96), clit);
+  alb = mix(alb, ccol, cdens * (0.20 + 0.62 * day) * 0.88);
+  // 海面太阳镜面反射 (只在海洋像素)
+  float spec = pow(max(dot(reflect(-V, n), uSunDir), 0.0), 70.0) * seaK * day * (1.0 - cdens * 0.75);
   vec3 lit = alb * (uSunCol * clamp(ndl * 0.92 + 0.10, 0.0, 1.0) * 1.08 + mix(uHor * 0.22, uZen * 0.55, 0.5) * 0.30);
+  lit += uSunCol * spec * 1.5;
+  // 夜侧: 极弱冷色环境 + 保留轮廓 (不显"透明")
+  lit += alb * vec3(0.020, 0.026, 0.042) * (1.0 - day);
   float fres = pow(1.0 - clamp(dot(n, V), 0.0, 1.0), 2.6);
-  float sunSide = clamp(dot(normalize(vW), uSunDir) * 0.5 + 0.55, 0.0, 1.0);
+  float sunSide = clamp(dot(up, uSunDir) * 0.5 + 0.55, 0.0, 1.0);
   lit += uAtmo * fres * (0.20 + 1.05 * sunSide) * (0.30 + 0.70 * day) * 0.9;
   float term = smoothstep(0.0, 0.20, ndl) * (1.0 - smoothstep(0.20, 0.5, ndl));
   lit += vec3(1.0, 0.52, 0.26) * term * fres * 0.5;
   lit *= uExposure;
   lit = clamp((lit * (2.51 * lit + 0.03)) / (lit * (2.43 * lit + 0.59) + 0.14), 0.0, 1.0);
   gl_FragColor = vec4(lit, 1.0);
+}`;
+
+// 轨道大气辉光壳 (解析冲击参数, 太空视角的蓝色临边 + 晨昏橙带; 加色混合)
+const ATMO_VERT = LOGV + `varying vec3 vW;
+void main() {
+  vec4 wp = modelMatrix * vec4(position, 1.0);
+  vW = wp.xyz;
+  gl_Position = projectionMatrix * viewMatrix * wp;
+  ${LOGV_MAIN}}`;
+const ATMO_FRAG = `#include <common>
+#include <logdepthbuf_pars_fragment>
+uniform vec3 uSunDir; uniform float uR;
+varying vec3 vW;
+void main() {
+  #include <logdepthbuf_fragment>
+  vec3 o = cameraPosition;
+  vec3 dir = normalize(vW - o);
+  float t = dot(-o, dir);
+  vec3 q = o + dir * t;
+  float b = length(q);
+  float x = max(b - uR, 0.0) / uR;
+  vec3 nrm = normalize(q);
+  float sunDot = dot(nrm, uSunDir);
+  float dayF = smoothstep(-0.30, 0.22, sunDot);
+  float tw = (1.0 - smoothstep(-0.22, 0.14, sunDot)) * smoothstep(-0.52, -0.08, sunDot);
+  float inner = exp(-x / 0.0042) * (1.0 - smoothstep(0.006, 0.018, x));
+  float mainB = exp(-x / 0.0180) * (1.0 - smoothstep(0.022, 0.046, x));
+  float tail = exp(-x / 0.030) * (1.0 - smoothstep(0.030, 0.058, x)) * 0.35;
+  vec3 c = vec3(0.38, 0.66, 1.0) * (inner * 1.7 + mainB * 1.0 + tail * (0.35 + 0.65 * dayF));
+  c = mix(c, vec3(1.0, 0.52, 0.24), tw * inner * 0.9);
+  float a = 0.32 + 3.6 * dayF + 1.6 * tw;
+  gl_FragColor = vec4(c * a, 1.0);
 }`;
 
 const SKY_VERT = LOGV + `varying vec3 vDir;
@@ -216,6 +275,8 @@ async function boot() {
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 2, 2e9);
 
   $('bootNote').textContent = '正在读取烘焙行星数据…';
+  const detailTex = makeTileNoise(128, 7, 3);
+  const cloudTex = makeTileNoise(256, 23, 4);
   const meta = await (await fetch('./world/v2/planet_meta.json')).json();
   const cfg = await (await fetch('./world/aurelia.world.json')).json();
   const R = meta.radiusKm * 1000;
@@ -236,6 +297,7 @@ async function boot() {
     uZen: { value: new THREE.Color(0.16, 0.30, 0.60) }, uHor: { value: new THREE.Color(0.62, 0.74, 0.86) },
     uSunCol: { value: new THREE.Color(1.0, 0.96, 0.88) }, uAtmo: { value: new THREE.Color(0.35, 0.58, 1.0) },
     uExposure: { value: 1.12 }, uDbg: { value: 0 },
+    uCloud: { value: cloudTex }, uTime: { value: 0 },
   };
   const planet = new THREE.Mesh(buildSphereGrid(160, 80), new THREE.ShaderMaterial({ uniforms: orbUni, vertexShader: PLANET_VERT, fragmentShader: PLANET_FRAG }));
   planet.frustumCulled = false;
@@ -259,6 +321,15 @@ async function boot() {
     scene.add(stars);
     starField = stars;
   }
+  // 轨道大气辉光壳 (仅轨道模式可见, 加色)
+  const atmo = new THREE.Mesh(new THREE.SphereGeometry(R * 1.045, 96, 48), new THREE.ShaderMaterial({
+    uniforms: { uSunDir: { value: sunOrb }, uR: { value: R } },
+    vertexShader: ATMO_VERT, fragmentShader: ATMO_FRAG,
+    side: THREE.BackSide, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false,
+  }));
+  atmo.renderOrder = 4; atmo.frustumCulled = false;
+  scene.add(atmo);
+
   // 太阳光晕 (轨道)
   const sunMat = new THREE.ShaderMaterial({
     uniforms: { uCol: { value: new THREE.Color(1.0, 0.93, 0.80) } },
@@ -278,8 +349,6 @@ async function boot() {
     uFogCol: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uFogNear: { value: 3000 }, uFogFar: { value: 60000 }, uExposure: { value: 1.18 },
   };
-  const detailTex = makeTileNoise(128, 7, 3);
-  const cloudTex = makeTileNoise(256, 23, 4);
   const skyUni = {
     uZen: { value: new THREE.Color(0.15, 0.31, 0.62) }, uHor: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uUp: { value: new THREE.Vector3(0, 1, 0) },
@@ -313,8 +382,26 @@ async function boot() {
   const hemiLight = new THREE.HemisphereLight(0xbcd6ee, 0x4c5a48, 1.1); hemiLight.visible = false;
   scene.add(sunLight, sunLight.target, hemiLight);
 
+  /* ================= 世界物件 (复用 M41 模块: 地标 / 跑道 / 聚落 / 河流 / 道路) ================= */
+  const props = new THREE.Group(); props.name = 'v2-props'; props.visible = false; scene.add(props);
+  let riverOverlay = null, landmarksGrp = null;
+  {
+    const airportsAll = cfg.airports || [];
+    try { const a = buildAirstrips(world, airportsAll); if (a) props.add(a); } catch (e) { console.warn('[v2][airstrip]', e && e.message); }
+    try { const st = createSettlements(world, airportsAll); if (st) props.add(st); } catch (e) { console.warn('[v2][settlement]', e && e.message); }
+    try { landmarksGrp = createLandmarks(world, airportsAll, cfg); if (landmarksGrp) props.add(landmarksGrp); } catch (e) { console.warn('[v2][landmark]', e && e.message); }
+    try { riverOverlay = createRiverOverlay(world); if (riverOverlay) props.add(riverOverlay); } catch (e) { console.warn('[v2][river]', e && e.message); }
+    try { const rd = createRoadOverlay(world); if (rd) props.add(rd); } catch (e) { console.warn('[v2][road]', e && e.message); }
+  }
+  // 河流叠加层的同步适配器 (旧接口需要 view 形状)
+  const riverAdapter = { timeU: skyUni.uTime, sunDirU: env.uSunDir, domeMat: { uniforms: { uSun: env.uSunCol } }, skyZenU: skyUni.uZen, skyHorU: skyUni.uHor };
+  let riverSyncOK = true;
+  function syncRiver() { if (!riverOverlay || !riverSyncOK || !riverOverlay.userData || !riverOverlay.userData.sync) return; try { riverOverlay.userData.sync(riverAdapter); } catch (e) { riverSyncOK = false; console.warn('[v2][riverSync]', e && e.message); } }
+
   /* ================= 状态 ================= */
   let mode = 'orbit';
+  const orbitFx = { active: false, t: 0, dur: 1.5, fromN: new THREE.Vector3(), toN: new THREE.Vector3(), fromD: 0, toD: 0, cb: null };
+  let worldMap = null, apMarks = [], apDirs = [], marksEl = null;
   const orb = { n: latLonDir(26, 9, new THREE.Vector3()).normalize(), dist: R * 2.35, drag: false, lx: 0, ly: 0, moved: 0, autoResume: 0 };
   const auto = qs.get('spin') !== '0';
   { const dbg = qs.get('dbg'); if (dbg === 'alb') orbUni.uDbg.value = 1; else if (dbg === 'ndl') orbUni.uDbg.value = 2; }
@@ -324,7 +411,7 @@ async function boot() {
   const _E = new THREE.Vector3(), _U = new THREE.Vector3(), _N = new THREE.Vector3(), _nN = new THREE.Vector3(), _F = new THREE.Vector3(), _P = new THREE.Vector3();
   const _right = new THREE.Vector3(), _q = new THREE.Quaternion(), _qb = new THREE.Quaternion(), _ql = new THREE.Quaternion(), _eul = new THREE.Euler(0, 0, 0, 'YXZ'), _m = new THREE.Matrix4();
   const _v = new THREE.Vector3(), _v2 = new THREE.Vector3(), _v3 = new THREE.Vector3(), _Y = new THREE.Vector3(0, 1, 0);
-  let uiPaused = false, cinema = false, tourMenuOpen = false, cineTimer = 0, audio = null, discover = null, tour = null, spots = null, routes = null;
+  let uiPaused = false, cinema = false, tourMenuOpen = false, cineTimer = 0, audio = null, discover = null, tour = null, spots = null, routes = null, mapOpen = false;
 
   function toast(msg, sec = 2.4) {
     const el = $('toast'); if (!el) return;
@@ -435,6 +522,108 @@ async function boot() {
     discover.toggleJournal();
   }
 
+  /* ---------------- 轨道镜头飞往 (slerp + 对数拉近 → 回调) ---------------- */
+  function orbitFlyTo(dir, dist, cb) {
+    orbitFx.active = true; orbitFx.t = 0; orbitFx.fromN.copy(orb.n); orbitFx.toN.copy(dir).normalize();
+    orbitFx.fromD = orb.dist; orbitFx.toD = dist; orbitFx.cb = cb || null; orb.drag = false;
+  }
+  function slerpN(a, b, k, out) {
+    const dot = clamp(a.dot(b), -1, 1), ang = Math.acos(dot);
+    if (ang < 1e-5) return out.copy(b);
+    const sa = Math.sin(ang), wa = Math.sin((1 - k) * ang) / sa, wb = Math.sin(k * ang) / sa;
+    return out.copy(a).multiplyScalar(wa).addScaledVector(b, wb).normalize();
+  }
+  function startFlyToAirport(ap) {
+    if (orbitFx.active) return;
+    const d = latLonDir(ap.lat, ap.lon, new THREE.Vector3()).normalize();
+    orbitFlyTo(d, R * 1.08, () => {
+      const g = Math.max(0, world.heightAt(ap.lat, ap.lon));
+      enterFly(ap.lat, ap.lon, g + 700, ap.heading != null ? ap.heading : 35);
+      toast('已抵达 · ' + ap.name + ' · ' + (ap.code || ap.id), 2.6);
+    });
+  }
+  function startFlyToSpotFx(sp) {
+    if (orbitFx.active || !sp) return;
+    const d = latLonDir(sp.lat, sp.lon, new THREE.Vector3()).normalize();
+    orbitFlyTo(d, R * 1.12, () => flyToSpot(sp));
+  }
+
+  /* ---------------- 轨道 POI 标记 (机场圆点 · 地点菱形 · 奇观青菱形) ---------------- */
+  function buildOrbitMarks() {
+    marksEl = $('apmarks'); if (!marksEl) return;
+    const list = [];
+    for (const ap of airports) list.push({ kind: 'ap', name: ap.name + ' · ' + (ap.code || ap.id), lat: ap.lat, lon: ap.lon, ap });
+    for (const sp of spots) {
+      if (sp.id.startsWith('p:')) list.push({ kind: 'place', name: sp.name, lat: sp.lat, lon: sp.lon, sp });
+      else if (sp.id.startsWith('w:')) list.push({ kind: 'wonder', name: sp.name, lat: sp.lat, lon: sp.lon, sp });
+    }
+    for (const it of list) {
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'apmk ' + it.kind; b.title = it.name;
+      const dot = document.createElement('i'), lb = document.createElement('span');
+      lb.textContent = it.name; b.append(dot, lb);
+      b.addEventListener('click', (ev) => { ev.stopPropagation(); if (it.kind === 'ap') startFlyToAirport(it.ap); else startFlyToSpotFx(it.sp); });
+      b.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+      marksEl.appendChild(b);
+      apMarks.push(b); apDirs.push(latLonDir(it.lat, it.lon, new THREE.Vector3()).normalize());
+    }
+  }
+  const _proj = new THREE.Vector3();
+  function updateOrbitMarks() {
+    if (!marksEl) return;
+    const show = mode === 'orbit' && !orbitFx.active && !uiPaused && !cinema;
+    if (marksEl.style.display !== (show ? 'block' : 'none')) marksEl.style.display = show ? 'block' : 'none';
+    if (!show) return;
+    const cp = camera.position, cd = cp.length();
+    const ux = cp.x / cd, uy = cp.y / cd, uz = cp.z / cd;
+    const thresh = (R / cd) * 1.004 + 0.055;   // 留出边缘余量, 不让标记漂到球体轮廓外
+    const w = window.innerWidth, h = window.innerHeight;
+    const zoomed = orb.dist < R * 1.55;
+    if (marksEl.classList.contains('zoomed') !== zoomed) marksEl.classList.toggle('zoomed', zoomed);
+    for (let i = 0; i < apMarks.length; i++) {
+      const el = apMarks[i], d = apDirs[i];
+      if (d.x * ux + d.y * uy + d.z * uz < thresh) { if (el.style.display !== 'none') el.style.display = 'none'; continue; }
+      _proj.set(d.x, d.y, d.z).multiplyScalar(R * 1.005).project(camera);
+      const sx = (_proj.x * 0.5 + 0.5) * w, sy = (-_proj.y * 0.5 + 0.5) * h;
+      if (el.style.display !== 'flex') el.style.display = 'flex';
+      el.style.left = sx.toFixed(1) + 'px'; el.style.top = sy.toFixed(1) + 'px';
+      // 靠边/背面剔除的透视后方保护
+      const vis = _proj.z < 1 && sx > -20 && sx < w + 20 && sy > -20 && sy < h + 20;
+      el.style.opacity = vis ? '1' : '0';
+      el.style.pointerEvents = vis ? 'auto' : 'none';
+    }
+  }
+  function openChart() {
+    if (mapOpen) return;
+    if (!worldMap) {
+      try { worldMap = new WorldMap({ airports, places: cfg.places || [], wonders: world.wonders || [], onPick: (ap) => pickFromChart(ap), onPickWonder: (w) => pickWonderFromChart(w), mapUrl: './world/v2/chart_map.jpg' }); } catch (e) { console.warn('[v2][map]', e && e.message); return; }
+    }
+    if (tourMenuOpen) toggleTourMenu(false);
+    if (discover && discover.open) discover.closeJournal();
+    const nb = mode === 'orbit' ? orb.n : S.n;
+    let lat = Math.asin(clamp(nb.y, -1, 1)) * RAD, lon = Math.atan2(nb.x, nb.z) * RAD, brg = 0;
+    if (mode === 'fly') brg = (((-S.heading * RAD) % 360) + 360) % 360;
+    worldMap.setAircraft(lat, lon, brg, mode === 'orbit' ? '轨道视角' : (discover && discover.nearest(nb, false) ? '' : ''));
+    worldMap.openMap(); mapOpen = true; uiPaused = true;
+  }
+  function closeChart() {
+    if (!worldMap || !mapOpen) return;
+    worldMap.close(); mapOpen = false; uiPaused = false; last = performance.now();
+  }
+  function pickFromChart(ap) {
+    closeChart();
+    const g = Math.max(0, world.heightAt(ap.lat, ap.lon));
+    enterFly(ap.lat, ap.lon, g + 700, ap.heading != null ? ap.heading : 35);
+    toast('已飞往 · ' + ap.name + ' · ' + (ap.code || ap.id), 2.6);
+  }
+  function pickWonderFromChart(w) {
+    closeChart();
+    const sp = spots.find((x) => x.id === 'w:' + w.id);
+    if (sp) { flyToSpot(sp); return; }
+    const lat = Math.asin(clamp(w.cy, -1, 1)) * RAD, lon = Math.atan2(w.cx, w.cz) * RAD;
+    enterFly(lat, lon, Math.max(0, world.heightAt(lat, lon)) + 600, 35);
+  }
+
   /* ================= 轨道相机 ================= */
   function updateOrbitCamera() {
     camera.position.copy(orb.n).multiplyScalar(orb.dist);
@@ -477,7 +666,9 @@ async function boot() {
       return;
     }
     if (e.code === 'KeyJ') { e.preventDefault(); if (tour.active) stopTour(true); toggleJournal(); return; }
+    if (e.code === 'KeyM') { e.preventDefault(); if (mapOpen) closeChart(); else openChart(); return; }
     if (e.code === 'Escape') {
+      if (mapOpen) { closeChart(); return; }
       if (tour.active) { stopTour(); return; }
       if (tourMenuOpen) { toggleTourMenu(false); return; }
       if (discover.open) { discover.closeJournal(); return; }
@@ -624,7 +815,8 @@ async function boot() {
   function enterFly(latIn, lonIn, altIn, hdgIn) {
     const wasOrbit = mode === 'orbit';
     mode = 'fly'; S.mode = 'fly';
-    planet.visible = false; sunPlane.visible = false; if (starField) starField.visible = false;
+    planet.visible = false; sunPlane.visible = false; atmo.visible = false; if (starField) starField.visible = false;
+    props.visible = true;
     sky.visible = true; ocean.visible = true; aircraft.group.visible = true; sunLight.visible = true; hemiLight.visible = true;
     forest.group.visible = true; forestForce = true;
     if (latIn != null && lonIn != null) latLonDir(latIn, lonIn, S.n).normalize();
@@ -638,7 +830,8 @@ async function boot() {
   }
   function exitToOrbit() {
     mode = 'orbit'; S.mode = 'orbit';
-    planet.visible = true; sunPlane.visible = true; if (starField) starField.visible = true;
+    planet.visible = true; sunPlane.visible = true; atmo.visible = true; if (starField) starField.visible = true;
+    props.visible = false; if (marksEl) marksEl.style.display = 'none';
     sky.visible = false; ocean.visible = false; aircraft.group.visible = false; sunLight.visible = false; hemiLight.visible = false;
     forest.group.visible = false;
     orb.n.copy(S.n).normalize(); orb.dist = R * 2.35; orb.autoResume = 0;
@@ -649,8 +842,8 @@ async function boot() {
     const hint = $('hint'), cp = $('compass');
     if (cp) cp.style.display = mode === 'fly' && !cinema ? 'block' : 'none';
     if (hint) hint.innerHTML = mode === 'orbit'
-      ? '拖动旋转 · 滚轮缩放 · 按 <b>V / Enter</b> 进入飞行 · <b>G</b> 观光巡航 · <b>J</b> 图鉴'
-      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>V</b> 轨道 · <b>N</b> 静音';
+      ? '拖动旋转 · 滚轮缩放 · 点击 <b>金/青标记</b> 飞往城市·机场·奇观 · <b>V</b> 飞行 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>M</b> 航图'
+      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>M</b> 航图 · <b>V</b> 轨道 · <b>N</b> 静音';
   }
 
   /* ================= 主循环 ================= */
@@ -661,11 +854,26 @@ async function boot() {
     const dt = Math.min(0.05, Math.max(0.001, rawDt)); last = now;
     fpsEma = fpsEma * 0.92 + (1 / Math.min(0.5, Math.max(0.004, rawDt))) * 0.08;
     if (mode === 'orbit') {
-      if (!uiPaused && auto && !orb.drag && now > orb.autoResume) { _q.setFromAxisAngle(_Y, 0.022 * dt); orb.n.applyQuaternion(_q).normalize(); }
+      if (orbitFx.active) {
+        orbitFx.t += dt;
+        const k = clamp(orbitFx.t / orbitFx.dur, 0, 1);
+        const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+        slerpN(orbitFx.fromN, orbitFx.toN, e, orb.n);
+        orb.dist = orbitFx.fromD * Math.pow(orbitFx.toD / orbitFx.fromD, e);
+        if (k >= 1) { orbitFx.active = false; const cb = orbitFx.cb; orbitFx.cb = null; if (cb) cb(); }
+      } else if (!uiPaused) {
+        if (auto && !orb.drag && now > orb.autoResume) { _q.setFromAxisAngle(_Y, 0.022 * dt); orb.n.applyQuaternion(_q).normalize(); }
+        if (discover) discover.update(dt, orb.n, 0, 0, 'orbit');
+      }
+      orbUni.uTime.value = now * 0.001;
       updateOrbitCamera();
-      if (discover) discover.update(dt, orb.n, 0, 0, 'orbit');
-      renderer.render(scene, camera);
+      updateOrbitMarks();
+      if (mode === 'orbit') renderer.render(scene, camera);
     } else if (uiPaused) {
+      syncRiver();
+      renderer.render(scene, camera);
+    } else if (mode === 'fly' && uiPaused) {
+      updateFlyCamera(0);
       updateFlyCamera(0);
       renderer.render(scene, camera);
     } else {
@@ -678,6 +886,7 @@ async function boot() {
       skyUni.uTime.value = now * 0.001;
       terrain.update(camera, renderer.domElement.height);
       forest.update(camera, forestForce); forestForce = false;
+      syncRiver();
       hdgDeg = (((-S.heading * RAD) % 360) + 360) % 360;
       if (discover) discover.update(dt, S.n, hdgDeg, S.alt, 'fly');
       renderer.render(scene, camera);
@@ -716,6 +925,7 @@ async function boot() {
     camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix();
   });
 
+  buildOrbitMarks();
   $('boot').style.opacity = '0';
   setTimeout(() => { $('boot').style.display = 'none'; }, 500);
   $('hBuild').textContent = '山海界 ' + BUILD;
@@ -730,7 +940,8 @@ async function boot() {
     get mode() { return mode; }, S,
     get discover() { return discover; }, get tour() { return tour; }, get spots() { return spots; }, get routes() { return routes; },
     get audio() { return audio; },
-    enterFly, exitToOrbit, startTour, stopTour, toggleTourMenu, toggleJournal, flyToSpot,
+    enterFly, exitToOrbit, startTour, stopTour, toggleTourMenu, toggleJournal, flyToSpot, openChart, closeChart, startFlyToAirport, startFlyToSpot: startFlyToSpotFx,
+    get mapOpen() { return mapOpen; },
     markFound: (id) => (discover ? discover.markFound(id) : false),
     stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false }),
     step: (n = 1, dt = 1 / 30) => {
