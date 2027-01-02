@@ -13,7 +13,7 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M18';
+const BUILD = 'v2-M19';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 // 画质档 (T 切换): dpr 上限 / 地形像素误差阈值 / 树密度 / 动态分辨率下限 / 近场阴影
 const QUALITY = {

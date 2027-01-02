@@ -226,7 +226,7 @@ void main() {
   vec3 alb = vCol;
   #ifdef USE_TREE_TEX
     vec4 tc = texture2D(uTreeTex, vUv);
-    if (tc.a < 0.42) discard;
+    if (tc.a < 0.34) discard;
     alb = tc.rgb * vCol;
     ndl = clamp(dot(up, uSunDir) * 1.35 + 0.28, 0.0, 1.0);
   #endif
@@ -258,9 +258,9 @@ function makeCardGeo(u0, u1, t0, t1) {
     I.push(base, base + 1, base + 2, base, base + 2, base + 3);
   };
   addQuadV(1, 0); addQuadV(0, 1);
-  // 水平树冠面: y 在 0.42..0.98, 覆盖 w×0.86w
+  // 水平树冠面: 近满幅覆盖 w×0.92w, 位于冠层上部
   {
-    const y = 0.70, s = 0.44, az = 0.40;
+    const y = 0.78, s = 0.52, az = 0.47;
     const pts = [[-s, y, -az], [s, y, -az], [s, y, az], [-s, y, az]];
     const uvs = [[t0, 0.0], [t1, 0.0], [t1, V0], [t0, V0]];
     const base = P.length / 3;
@@ -318,7 +318,7 @@ function makeTreeAtlas() {
     const centers = [[20, 160, 14], [48, 156, 16], [78, 162, 13], [104, 157, 15], [64, 172, 11], [34, 174, 9], [94, 175, 10]];
     for (const [cx, cy, r] of centers) {
       const gr = g.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
-      gr.addColorStop(0, '#eef3e2'); gr.addColorStop(0.55, '#b9c7a4'); gr.addColorStop(1, '#6c7c5c');
+      gr.addColorStop(0, '#c4cfb2'); gr.addColorStop(0.55, '#8b9b74'); gr.addColorStop(1, '#43503a');
       g.fillStyle = gr;
       g.beginPath();
       for (let p = 0; p < 10; p++) {
@@ -332,7 +332,7 @@ function makeTreeAtlas() {
     const blobs = [[146, 160, 15], [174, 156, 17], [204, 162, 14], [232, 157, 16], [160, 176, 11], [190, 174, 12], [220, 176, 11], [246, 172, 9]];
     for (const [cx, cy, r] of blobs) {
       const gr = g.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
-      gr.addColorStop(0, '#f6f8ec'); gr.addColorStop(0.6, '#cdd8ba'); gr.addColorStop(1, '#7a8a64');
+      gr.addColorStop(0, '#c9d3b6'); gr.addColorStop(0.6, '#8e9e77'); gr.addColorStop(1, '#46553b');
       g.fillStyle = gr; g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.fill();
       // 树冠内的暗缝 (避免糊成一片)
       g.strokeStyle = 'rgba(70,84,58,0.55)'; g.lineWidth = 1.4;
@@ -617,7 +617,7 @@ export class ForestV2 {
       const h = H_UNIT[kind] * s * 1.05;
       // 树列卡片 (图集内 4 株一排): 宽度=4 株的间距×树高比例, 随林密略增; 与实树冠层衔接
       const densK = Math.sqrt(clamp(cell.dens, 0, 1));
-      const w = h * 2.6 * (0.72 + 0.28 * densK) * (kind === 3 ? 0.9 : kind === 4 ? 1.2 : 1.0);
+      const w = h * 3.0 * (0.80 + 0.20 * densK) * (kind === 3 ? 0.9 : kind === 4 ? 1.15 : 1.0);
       vP.copy(U).multiplyScalar(R + cell.h - 0.4);
       vP.addScaledVector(E, (r4 - 0.5) * CELL_M * 0.30).addScaledVector(Nv, (r1 - 0.5) * CELL_M * 0.30);
       qY.setFromAxisAngle(yAxis, r2 * 6.2832); qT.multiplyQuaternions(qB, qY);
@@ -720,7 +720,7 @@ export class ForestV2 {
               const r1 = hash3(i, j, fuv.face * 31 + 23), r2 = hash3(i, j, fuv.face * 31 + 29), r3 = hash3(i, j, fuv.face * 31 + 37), r4 = hash3(i, j, fuv.face * 31 + 41);
               setCell(cell.x, cell.y, cell.z);
               if (band.imp) {
-                if (hash3(i, j, fuv.face * 31 + 11) >= Math.min(1, cell.dens * 1.35)) continue;
+                if (hash3(i, j, fuv.face * 31 + 11) >= Math.min(1, cell.dens * 2.1)) continue;
                 placeImp(rec, cell, r1, r2, r3, r4);
               } else {
                 const rkH = hash3(i, j, fuv.face * 31 + 107);
