@@ -17,6 +17,18 @@ export const FACES = [
   { n: [0, 0, -1], u: [-1, 0, 0], v: [0, 1, 0] },
 ];
 export const V2_SEG = 16;
+// 与 forest.js 完全同式的林斑场 (6 平面波) → 地表"林下阴影/深色林地板"与三维树严格对齐
+function sstep(a, b, x) { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); }
+function twWood(x, y, z) {
+  let v = 0.5;
+  v += 0.1395 * Math.sin(x * 0.0027837 + y * 0.0021551 + z * 0.0027837 + 0.700);
+  v += 0.1163 * Math.sin(x * -0.0046989 + y * 0.0023164 + z * 0.0040371 + 2.100);
+  v += 0.0930 * Math.sin(x * 0.0027433 + y * -0.0074460 + z * 0.0057805 + 4.000);
+  v += 0.0698 * Math.sin(x * 0.0121438 + y * 0.0032188 + z * -0.0074619 + 1.200);
+  v += 0.0465 * Math.sin(x * -0.0075637 + y * -0.0126061 + z * 0.0149173 + 5.300);
+  v += 0.0372 * Math.sin(x * 0.0164543 + y * -0.0131635 + z * -0.0212410 + 3.300);
+  return sstep(0.48, 0.74, v);
+}
 // 瓦片索引模板 (所有瓦片顶点数/拓扑一致 → 一个模板 + 顶点偏移即得任意槽位索引; 供 v2 合并批次共享索引)
 export function tileIndexTemplate(seg = V2_SEG) {
   const N = seg + 1, ipt = seg * seg * 6 + 4 * seg * 6;
@@ -111,9 +123,14 @@ export function createTileGen(cfg, seg = V2_SEG) {
         let cb = Math.pow(Math.pow(Math.max(0, s.b), 2.2), 0.85);
         // 轻微去饱和 (与 M41 最终 desat 一致的观感)
         const lum = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
-        col[k * 3] = lum + (cr - lum) * 0.93;
-        col[k * 3 + 1] = lum + (cg - lum) * 0.93;
-        col[k * 3 + 2] = lum + (cb - lum) * 0.93;
+        cr = lum + (cr - lum) * 0.93; cg = lum + (cg - lum) * 0.93; cb = lum + (cb - lum) * 0.93;
+        // 林下深色 (与 forest/twForest 同式): 树下地面更暗更冷 → 森林有"林地板"层次, 远处林斑也更沉
+        if (s.land) {
+          const wc = twWood(wx, wy, wz);
+          const fk = 1 - 0.19 * wc;
+          cr *= fk * (1 - 0.03 * wc); cg *= fk; cb *= fk * (1 + 0.04 * wc);
+        }
+        col[k * 3] = cr; col[k * 3 + 1] = cg; col[k * 3 + 2] = cb;
       }
     }
     // 裙边: 4 边复制下垂 (沿径向向内 skirtD) → 吸收相邻层级高差

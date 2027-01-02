@@ -13,8 +13,23 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M7';
+const BUILD = 'v2-M8';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
+// 画质档 (T 切换): dpr 上限 / 地形像素误差阈值 / 树密度 / 动态分辨率下限
+const QUALITY = {
+  low:  { label: '流畅', dpr: 0.85, pxPerVertex: 15, maxLevel: 14, dens: 0.55, minDyn: 0.62 },
+  mid:  { label: '均衡', dpr: 1.0,  pxPerVertex: 12, maxLevel: 15, dens: 0.90, minDyn: 0.68 },
+  high: { label: '精致', dpr: 1.45, pxPerVertex: 10, maxLevel: 15, dens: 1.0,  minDyn: 0.75 },
+};
+const QORDER = ['low', 'mid', 'high'];
+// 时段 (B 切换): 太阳高度/方位 + 光色/天色/雾色/曝光
+const TODS = [
+  { name: '午后', el: 22, az: 132, sun: [1.0, 0.94, 0.84], hemi: [0.34, 0.42, 0.54], zen: [0.15, 0.31, 0.62], hor: [0.70, 0.79, 0.89], fog: [0.72, 0.80, 0.89], exp: 1.18 },
+  { name: '清晨', el: 10, az: 78,  sun: [1.0, 0.75, 0.52], hemi: [0.42, 0.40, 0.46], zen: [0.20, 0.33, 0.58], hor: [0.88, 0.77, 0.66], fog: [0.84, 0.77, 0.70], exp: 1.24 },
+  { name: '正午', el: 58, az: 170, sun: [1.0, 0.98, 0.94], hemi: [0.36, 0.46, 0.60], zen: [0.11, 0.27, 0.58], hor: [0.66, 0.77, 0.89], fog: [0.68, 0.78, 0.90], exp: 1.12 },
+  { name: '黄昏', el: 5,  az: 262, sun: [1.0, 0.58, 0.34], hemi: [0.40, 0.35, 0.42], zen: [0.16, 0.24, 0.48], hor: [0.88, 0.56, 0.38], fog: [0.80, 0.58, 0.46], exp: 1.30 },
+];
+let todIdx = 0;
 
 function latLonDir(lat, lon, out) {
   const la = lat * DEG, lo = lon * DEG, c = Math.cos(la);
@@ -262,11 +277,39 @@ async function loadTex(url) {
 
 async function boot() {
   const qs = new URLSearchParams(location.search);
+  let qName = 'mid', qCur = QUALITY.mid, dynScale = 1, autoRes = true, resAcc = 0, resCnt = 0, resGood = 0, lowWins = 0;
   const canvas = $('scene');
   const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, logarithmicDepthBuffer: true, powerPreference: 'high-performance' });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, qs.get('dpr') ? parseFloat(qs.get('dpr')) : 1.25));
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   renderer.outputColorSpace = THREE.LinearSRGBColorSpace;
+  {
+    const q0 = (qs.get('q') || '').toLowerCase();
+    if (QUALITY[q0]) qName = q0;
+    else { try { const ls = (localStorage.getItem('tw.q') || '').toLowerCase(); if (QUALITY[ls]) qName = ls; } catch (_) { /* */ } }
+    qCur = QUALITY[qName];
+    if (qs.get('tod') != null) { const t = parseInt(qs.get('tod'), 10); if (t >= 0 && t < TODS.length) todIdx = t; }
+  }
+  function applyRenderScale() {
+    const cap = qs.get('dpr') ? parseFloat(qs.get('dpr')) : qCur.dpr;
+    renderer.setPixelRatio(Math.max(0.5, Math.min(window.devicePixelRatio || 1, cap) * dynScale));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
+  }
+  function updateBuildLabel() {
+    const el = $('hBuild'); if (!el) return;
+    el.textContent = '山海界 ' + BUILD + ' · ' + qCur.label + (dynScale < 0.995 ? ' ' + Math.round(dynScale * 100) + '%' : '');
+  }
+  function cycleQuality() {
+    const i = QORDER.indexOf(qName);
+    qName = QORDER[(i + 1) % QORDER.length]; qCur = QUALITY[qName];
+    dynScale = 1; autoRes = true; resAcc = 0; resCnt = 0; resGood = 0; lowWins = 0;
+    try { localStorage.setItem('tw.q', qName); } catch (_) { /* */ }
+    applyRenderScale();
+    terrain.pxPerVertex = qCur.pxPerVertex; terrain.maxLevel = qCur.maxLevel;
+    forest.setDensity(qCur.dens);
+    updateBuildLabel();
+    toast('画质：' + qCur.label, 1.8);
+  }
+  applyRenderScale();
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 2, 2e9);
 
@@ -384,8 +427,9 @@ async function boot() {
   ocean.frustumCulled = false; ocean.visible = false; ocean.matrixAutoUpdate = false;
   scene.add(ocean);
 
-  const terrain = new TerrainV2({ scene, world, R, cfg, env, workers: 3, quality: { pxPerVertex: 12, maxLevel: 15 } });
+  const terrain = new TerrainV2({ scene, world, R, cfg, env, workers: 3, quality: { pxPerVertex: qCur.pxPerVertex, maxLevel: qCur.maxLevel } });
   const forest = new ForestV2({ scene, world, R, env });
+  forest.setDensity(qCur.dens);
   forest.group.visible = false;
   let forestForce = false;
   const aircraft = new Aircraft();
@@ -691,6 +735,8 @@ async function boot() {
       return;
     }
     if (e.code === 'KeyN') { e.preventDefault(); ensureAudio(); if (audio) { const m = audio.toggleMute(); toast(m ? '已静音 · 按 N 恢复' : '声音开启'); } return; }
+    if (e.code === 'KeyT') { e.preventDefault(); cycleQuality(); return; }
+    if (e.code === 'KeyB') { e.preventDefault(); todIdx = (todIdx + 1) % TODS.length; if (mode === 'fly') updateFlyEnv(); toast('时段：' + TODS[todIdx].name + ' · 太阳高度 ' + TODS[todIdx].el + '°', 2.0); return; }
     if (uiPaused) return;
     if (mode === 'fly') { keys.add(e.code); if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) e.preventDefault(); }
   });
@@ -745,11 +791,12 @@ async function boot() {
     if (S.alt < groundAt(S.n) + CRUISE.aglMin) S.alt = groundAt(S.n) + CRUISE.aglMin;
     S.vs = S.speed * Math.sin(S.gamma);
   }
-  const SUN_EL = 24 * DEG, SUN_AZ = 132 * DEG;
   function setSunFromN(n) {
     localBasis(n, _E, _U, _N);
-    const se = Math.sin(SUN_EL), ce = Math.cos(SUN_EL);
-    env.uSunDir.value.copy(_U).multiplyScalar(se).addScaledVector(_N, Math.cos(SUN_AZ) * ce).addScaledVector(_E, Math.sin(SUN_AZ) * ce).normalize();
+    const td = TODS[todIdx];
+    const el = td.el * DEG, az = td.az * DEG;
+    const se = Math.sin(el), ce = Math.cos(el);
+    env.uSunDir.value.copy(_U).multiplyScalar(se).addScaledVector(_N, Math.cos(az) * ce).addScaledVector(_E, Math.sin(az) * ce).normalize();
   }
   function updateFlyCamera(dt) {
     localBasis(S.n, _E, _U, _N);
@@ -805,15 +852,19 @@ async function boot() {
     aircraft.update(dt, clamp(0.10 + S.throttle * 0.95, 0.10, 1.12), 0);
   }
   function updateFlyEnv() {
+    const td = TODS[todIdx];
+    env.uSunCol.value.setRGB(td.sun[0], td.sun[1], td.sun[2]);
+    env.uHemiCol.value.setRGB(td.hemi[0], td.hemi[1], td.hemi[2]);
+    env.uExposure.value = td.exp;
+    skyUni.uZen.value.setRGB(td.zen[0], td.zen[1], td.zen[2]);
+    skyUni.uHor.value.setRGB(td.hor[0], td.hor[1], td.hor[2]);
+    env.uFogCol.value.setRGB(td.fog[0], td.fog[1], td.fog[2]);
     setSunFromN(S.n);
     const g = groundAt(S.n);
     const agl = Math.max(60, S.alt - g);
     const horizon = Math.sqrt(2 * R * Math.max(agl, 30));
     env.uFogNear.value = Math.max(800, horizon * 0.06);
     env.uFogFar.value = Math.max(8000, horizon * 0.80);
-    env.uFogCol.value.setRGB(0.72, 0.80, 0.89);
-    skyUni.uHor.value.setRGB(0.72, 0.80, 0.89);
-    skyUni.uZen.value.setRGB(0.15, 0.31, 0.62);
     skyUni.uUp.value.copy(S.n);
     sky.position.copy(camera.position);
     sunLight.position.copy(camera.position).addScaledVector(env.uSunDir.value, 5000);
@@ -852,7 +903,7 @@ async function boot() {
     if (cp) cp.style.display = mode === 'fly' && !cinema ? 'block' : 'none';
     if (hint) hint.innerHTML = mode === 'orbit'
       ? '拖动旋转 · 滚轮缩放 · 点击 <b>金/青标记</b> 飞往城市·机场·奇观 · <b>V</b> 飞行 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>M</b> 航图'
-      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>M</b> 航图 · <b>V</b> 轨道 · <b>N</b> 静音';
+      : '<b>A/D</b> 转向 · <b>W/S</b> 升降 · <b>Shift/Q</b> 速度 · <b>G</b> 巡航 · <b>J</b> 图鉴 · <b>M</b> 航图 · <b>B</b> 时段 · <b>T</b> 画质 · <b>V</b> 轨道';
   }
 
   /* ================= 主循环 ================= */
@@ -862,6 +913,30 @@ async function boot() {
     const rawDt = (now - last) / 1000;
     const dt = Math.min(0.05, Math.max(0.001, rawDt)); last = now;
     fpsEma = fpsEma * 0.92 + (1 / Math.min(0.5, Math.max(0.004, rawDt))) * 0.08;
+    // 动态分辨率 + 自动降档 (2.5s 窗口; 只对飞行/有负载时统计)
+    if (autoRes && rawDt > 0.0005 && rawDt < 0.5) {
+      resAcc += rawDt; resCnt++;
+      if (resAcc >= 2.5) {
+        const fWin = resCnt / resAcc; resAcc = 0; resCnt = 0;
+        if (!document.hidden) {
+          if (fWin < 40 && dynScale > qCur.minDyn + 1e-3) {
+            dynScale = Math.max(qCur.minDyn, dynScale * (fWin < 30 ? 0.92 : 0.96));
+            applyRenderScale(); updateBuildLabel(); resGood = 0;
+          } else if (fWin > 52 && dynScale < 0.999) {
+            if (++resGood >= 3) { dynScale = Math.min(1, dynScale * 1.06); applyRenderScale(); updateBuildLabel(); resGood = 0; }
+          } else resGood = 0;
+          const qi = QORDER.indexOf(qName);
+          if (qi > 0 && dynScale <= qCur.minDyn + 1e-3 && fWin < 28) {
+            if (++lowWins >= 3) {
+              lowWins = 0; qName = QORDER[qi - 1]; qCur = QUALITY[qName]; dynScale = 1;
+              applyRenderScale(); terrain.pxPerVertex = qCur.pxPerVertex; terrain.maxLevel = qCur.maxLevel;
+              forest.setDensity(qCur.dens); updateBuildLabel();
+              toast('帧率不足，已自动切至「' + qCur.label + '」画质（按 T 可调回）', 2.8);
+            }
+          } else lowWins = 0;
+        }
+      }
+    }
     if (mode === 'orbit') {
       if (orbitFx.active) {
         orbitFx.t += dt;
@@ -937,7 +1012,7 @@ async function boot() {
   buildOrbitMarks();
   $('boot').style.opacity = '0';
   setTimeout(() => { $('boot').style.display = 'none'; }, 500);
-  $('hBuild').textContent = '山海界 ' + BUILD;
+  updateBuildLabel();
   updateOrbitCamera(); updateHudMode();
   requestAnimationFrame(frame);
   if (qs.get('mode') === 'fly') {
@@ -949,6 +1024,8 @@ async function boot() {
     get mode() { return mode; }, S,
     get discover() { return discover; }, get tour() { return tour; }, get spots() { return spots; }, get routes() { return routes; },
     get audio() { return audio; },
+    cycleQuality, setTod: (i) => { todIdx = ((i | 0) % TODS.length + TODS.length) % TODS.length; if (mode === 'fly') updateFlyEnv(); },
+    get quality() { return { name: qName, label: qCur.label, dynScale: +dynScale.toFixed(3), pixelRatio: +renderer.getPixelRatio().toFixed(3), tod: TODS[todIdx].name }; },
     enterFly, exitToOrbit, startTour, stopTour, toggleTourMenu, toggleJournal, flyToSpot, openChart, closeChart, startFlyToAirport, startFlyToSpot: startFlyToSpotFx,
     get scenes() { return scenes; },
     get mapOpen() { return mapOpen; },
