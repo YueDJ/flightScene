@@ -31,7 +31,7 @@ const T_FRAG = `
 #include <logdepthbuf_pars_fragment>
 uniform vec3 uSunDir, uSunCol, uHemiCol, uFogCol;
 uniform float uFogNear, uFogFar, uExposure, uPlanetR;
-uniform sampler2D uDetail;
+uniform sampler2D uTM, uTG, uTD, uTR, uTS;   // macro / grass / dry soil / rock / snow
 varying vec3 vCol;
 varying vec3 vN;
 varying vec3 vW;
@@ -40,26 +40,60 @@ void main() {
   #include <logdepthbuf_fragment>
   vec3 n = normalize(vN);
   vec3 up = normalize(vW);
-  float upDot = dot(n, up);
-  float slope = 1.0 - clamp(upDot, 0.0, 1.0);
+  float upDot = clamp(dot(n, up), 0.0, 1.0);
+  float slope = 1.0 - upDot;
   float alt = length(vW) - uPlanetR;
   vec3 alb = vCol;
-  vec3 dn = up;
-  // 共享 detail 贴图（球面方向锚定 → 跨瓦片连续；2 次采样，无逐像素噪声）
-  vec2 duv = vec2(atan(dn.x, dn.z) * 0.15915494, asin(clamp(dn.y, -1.0, 1.0)) * 0.31830989);
-  float d1 = texture2D(uDetail, duv * 150.0).r;
-  float d2 = texture2D(uDetail, duv * 560.0 + 0.37).g;
-  alb *= 0.76 + 0.36 * d1 + 0.22 * (d2 - 0.5);
-  // 陡坡露岩 (灰褐) + 高海拔雪线
-  // 只有原本是植被色的坡面才露岩 (峰林/峡谷等奇观岩壁自带石灰岩/红岩顶点色, 不能再被统一灰盖掉)
-  float veg = smoothstep(0.008, 0.055, alb.g - alb.r);
-  float rockK = smoothstep(0.14, 0.36, slope + (d2 - 0.5) * 0.08) * veg;
-  vec3 rockC = mix(vec3(0.20, 0.185, 0.165), vec3(0.34, 0.31, 0.27), d1) * (0.82 + 0.5 * (d2 - 0.5));
-  alb = mix(alb, rockC, rockK * 0.82);
-  float snowK = smoothstep(1500.0, 2300.0, alt + (d1 - 0.5) * 300.0) * (1.0 - smoothstep(0.38, 0.62, slope));
-  alb = mix(alb, vec3(0.74, 0.78, 0.84) * (0.88 + 0.24 * d1), snowK * 0.85);
+  float veg = smoothstep(0.006, 0.045, alb.g - alb.r);   // 由顶点色判植被 (evergreen 区 vs 干旱/岩石区)
+  // 球面平铺坐标 (整数倍平铺 → 经度 ±180 无缝)
+  vec2 duv = vec2(atan(up.x, up.z) * 0.15915494 + 0.5, 0.5 + asin(clamp(up.y, -1.0, 1.0)) * 0.31830989);
+  // ① 宏观变化 (macro variation): 大尺度明暗 + 冷暖色相漂移 → 打散"整片纯绿"
+  vec4 mc1 = texture2D(uTM, duv * vec2(5.0, 2.5));
+  vec4 mc2 = texture2D(uTM, duv * vec2(17.0, 8.5) + 0.31);
+  alb *= 0.85 + 0.27 * mc1.r + 0.12 * (mc2.r - 0.5);
+  alb = mix(alb, alb * vec3(1.13, 1.04, 0.78), clamp((mc1.g - 0.46) * 2.4, 0.0, 0.60));  // 暖黄草带/干草坡
+  alb = mix(alb, alb * vec3(0.85, 0.97, 0.92), clamp((0.46 - mc1.g) * 2.4, 0.0, 0.55));  // 冷深绿湿地
+  alb = mix(alb, alb * vec3(0.95, 0.98, 0.92), clamp((mc2.g - 0.52) * 2.0, 0.0, 0.35));  // 细碎明暗
+  // ② 草地细节: 双尺度乘法细节 (中频团块 × 高频纤维)
+  if (veg > 0.01) {
+    vec3 g1 = texture2D(uTG, duv * vec2(520.0, 260.0)).rgb;
+    vec3 g2 = texture2D(uTG, duv * vec2(1900.0, 950.0) + 0.37).rgb;
+    vec3 gd = g1 * 1.30 * (0.62 + 0.72 * g2);
+    alb = mix(alb, alb * gd, veg);
+  }
+  // ③ 权重: 岩石(陡坡) / 雪(高海拔缓坡) / 干土(非植被区)
+  float rockK = smoothstep(0.15, 0.40, slope + (mc2.b - 0.5) * 0.11);
+  float snowK = smoothstep(1550.0, 2350.0, alt + (mc1.a - 0.5) * 420.0 + (mc2.a - 0.5) * 180.0) * (1.0 - smoothstep(0.34, 0.60, slope));
+  rockK *= 1.0 - snowK * 0.85;
+  float soilK = (1.0 - veg) * (1.0 - rockK) * (1.0 - snowK) * smoothstep(0.02, 0.16, alb.r - alb.b * 0.55 + 0.05);
+  // ④ 干土/砂砾材质 (绝对色, 保留生境色相)
+  if (soilK > 0.01) {
+    vec3 d1 = texture2D(uTD, duv * vec2(430.0, 215.0)).rgb;
+    vec3 d2 = texture2D(uTD, duv * vec2(1500.0, 750.0) + 0.23).rgb;
+    vec3 dryC = d1 * (0.60 + 0.62 * d2.r);
+    vec3 tint = alb / max(max(alb.r, max(alb.g, alb.b)), 0.05);
+    dryC *= clamp(mix(vec3(1.0), tint * 1.15, 0.55), 0.4, 1.5);
+    alb = mix(alb, dryC, soilK * 0.82);
+  }
+  // ⑤ 岩石层理材质 (双尺度 + 亮部先露头的高度式混合)
+  if (rockK > 0.01) {
+    vec3 r1 = texture2D(uTR, duv * vec2(340.0, 170.0)).rgb;
+    vec3 r2 = texture2D(uTR, duv * vec2(1100.0, 550.0) + 0.41).rgb;
+    vec3 rockC = r1 * (0.60 + 0.62 * r2.r);
+    rockC *= 0.86 + 0.24 * mc2.g;
+    float hb = clamp(rockK * (0.62 + 0.86 * r1.r), 0.0, 1.0);
+    alb = mix(alb, rockC, hb * 0.93);
+  }
+  // ⑥ 雪面材质 (双尺度 + 细晶粒)
+  if (snowK > 0.01) {
+    vec3 s1 = texture2D(uTS, duv * vec2(520.0, 260.0)).rgb;
+    vec3 s2 = texture2D(uTS, duv * vec2(1700.0, 850.0) + 0.13).rgb;
+    vec3 snowC = s1 * (0.84 + 0.26 * s2.g);
+    alb = mix(alb, snowC, snowK * 0.95);
+  }
+  // ⑦ 光照 (太阳直射 + 半球环境 + 空气透视 + ACES)
   float ndl = max(dot(n, uSunDir), 0.0);
-  vec3 amb = uHemiCol * (0.62 + 0.38 * dn.y);
+  vec3 amb = uHemiCol * (0.62 + 0.38 * up.y);
   vec3 lit = alb * (uSunCol * (0.10 + ndl * 1.60) + amb);
   lit = v2aces(lit * uExposure);
   float ff = smoothstep(uFogNear, uFogFar, distance(vW, cameraPosition));

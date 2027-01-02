@@ -13,7 +13,7 @@ import { SceneManager } from './scenes.js';
 
 const $ = (id) => document.getElementById(id);
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
-const BUILD = 'v2-M5';
+const BUILD = 'v2-M6';
 const DEG = Math.PI / 180, RAD = 180 / Math.PI;
 
 function latLonDir(lat, lon, out) {
@@ -345,6 +345,23 @@ async function boot() {
     uFogCol: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uFogNear: { value: 3000 }, uFogFar: { value: 60000 }, uExposure: { value: 1.18 },
   };
+  // 地表材质贴图 (tools/v2/bake_tex.mjs 烘焙; ~300KB): 草/干土/岩/雪 + macro 变化
+  const loadRep = async (url) => {
+    const ab = await (await fetch(url)).arrayBuffer();
+    const bu = URL.createObjectURL(new Blob([ab]));
+    const t = await new THREE.TextureLoader().loadAsync(bu);
+    URL.revokeObjectURL(bu);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = true; t.anisotropy = 4; t.colorSpace = THREE.NoColorSpace; t.bytes = ab.byteLength;
+    return t;
+  };
+  const [texG, texD, texR, texS, texM] = await Promise.all([
+    loadRep('./world/v2/tex/grass.jpg'), loadRep('./world/v2/tex/dry.jpg'), loadRep('./world/v2/tex/rock.jpg'),
+    loadRep('./world/v2/tex/snow.jpg'), loadRep('./world/v2/tex/macro.png'),
+  ]);
+  env.uTG = { value: texG }; env.uTD = { value: texD }; env.uTR = { value: texR }; env.uTS = { value: texS }; env.uTM = { value: texM };
+  const dataBytes = albedo.bytes + height.bytes + texG.bytes + texD.bytes + texR.bytes + texS.bytes + texM.bytes;
   const skyUni = {
     uZen: { value: new THREE.Color(0.15, 0.31, 0.62) }, uHor: { value: new THREE.Color(0.70, 0.79, 0.89) },
     uSunDir: env.uSunDir, uSunCol: env.uSunCol, uUp: { value: new THREE.Vector3(0, 1, 0) },
@@ -900,14 +917,14 @@ async function boot() {
       $('hCall').textContent = String(info.calls);
       $('hFps').textContent = String(Math.round(fpsEma));
       if (mode === 'orbit') {
-        $('hInfo').textContent = `轨道 · 数据 ${((albedo.bytes + height.bytes) / 1048576).toFixed(2)}MB`;
+        $('hInfo').textContent = `轨道 · 数据 ${(dataBytes / 1048576).toFixed(2)}MB`;
         $('hFly').textContent = '';
       } else {
         const st = terrain.stats();
         const lat = Math.asin(clamp(S.n.y, -1, 1)) * RAD, lon = Math.atan2(S.n.x, S.n.z) * RAD;
         const hd = (((-S.heading * RAD) % 360) + 360) % 360;
         $('hFly').textContent = `高度 ${Math.round(S.alt)} m · 空速 ${Math.round(S.speed * 3.6)} km/h · 航向 ${Math.round(hd)}° · ${lat.toFixed(2)}°, ${lon.toFixed(2)}°`;
-        $('hInfo').textContent = `瓦片 ${st.vis}/${st.tiles} · 待建 ${st.pending} · 数据 ${((albedo.bytes + height.bytes) / 1048576).toFixed(2)}MB`;
+        $('hInfo').textContent = `瓦片 ${st.vis}/${st.tiles} · 待建 ${st.pending} · 数据 ${(dataBytes / 1048576).toFixed(2)}MB`;
       }
     }
   }
@@ -936,7 +953,7 @@ async function boot() {
     get scenes() { return scenes; },
     get mapOpen() { return mapOpen; },
     markFound: (id) => (discover ? discover.markFound(id) : false),
-    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: albedo.bytes + height.bytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false, scenes: scenes.stats() }),
+    stats: () => ({ mode, tris: renderer.info.render.triangles, calls: renderer.info.render.calls, fps: +fpsEma.toFixed(1), ...terrain.stats(), trees: forest.counts, bytes: dataBytes, found: discover ? discover.found.size : 0, tour: tour ? tour.active : false, scenes: scenes.stats() }),
     step: (n = 1, dt = 1 / 30) => {
       for (let i = 0; i < n; i++) {
         if (mode !== 'fly') break;
