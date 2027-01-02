@@ -254,7 +254,7 @@ export function createWorld(config) {
     }
     let rawTotal = 0;
     for (const a of segAng) rawTotal += a * R;
-    const stepKm = clamp(rawTotal / 52, 30, 80);
+    const stepKm = clamp(rawTotal / 170, 7, 22);   // M15: 更密采样以表达 4-10km 级曲流 (原来 30-80km 步距把河流拉成直线)
     const amp = clamp((rv.valley1 || 12) * 0.55, 2.2, 24);
     const lam = clamp((rv.valley1 || 12) * 7.5, 28, 260);
     const path = [];
@@ -283,8 +283,13 @@ export function createWorld(config) {
         // 法向 (右手: perp = p × T)
         const px = y * tz - z * ty, py = z * tx - x * tz, pz = x * ty - y * tx;
         const taper = smoothstep(0, 0.07, d / rawTotal) * smoothstep(1, 0.93, d / rawTotal);
+        // 大尺度摆幅 + 米级支曲 (波长 ~9km / ~4km, 幅度随河宽)
+        const amp2 = clamp((rv.width1 || 1) * 0.55, 0.22, 1.5);
+        const m2 = (vnoise3(d / 9.5 + ri * 5.7, 2.3, 6.1, seed + 941) - 0.5) * 2
+          + (vnoise3(d / 4.1 + ri * 2.9, 8.3, 1.7, seed + 947) - 0.5) * 0.9;
         const off = ((vnoise3(d / lam + ri * 7.3, 0.37, 0.71, seed + 911) - 0.5) * 2
-          + (vnoise3(d / (lam * 0.38) + ri * 3.1, 5.3, 2.1, seed + 937) - 0.5) * 0.7) * amp * taper;
+          + (vnoise3(d / (lam * 0.38) + ri * 3.1, 5.3, 2.1, seed + 937) - 0.5) * 0.7) * amp * taper
+          + m2 * amp2 * taper;
         const oa = off / R;
         x = x + px * oa; y = y + py * oa; z = z + pz * oa;
         const l2 = Math.hypot(x, y, z); x /= l2; y /= l2; z /= l2;
@@ -957,18 +962,42 @@ export function createWorld(config) {
       const rv = rivers[ri];
       if (px * rv.cx + py * rv.cy + pz * rv.cz < rv.cosBound) continue;
       const nr = riverNear(rv, px, py, pz);
-      const best = nr.d, bestS = nr.s;
+      let best = nr.d;
+      const bestS = nr.s;
+      // 岸线自然摆动 (±40~70m, 打破直线运河感)
+      best += (fbm3(px * 17000 + 1.3, py * 17000 + 4.2, pz * 17000 + 9.1, 2, seed + 913) - 0.5) * 0.10;
+      if (best < 0) best = 0;
       const halfCh = 0.5 * (rv.width0 + (rv.width1 - rv.width0) * Math.pow(bestS, 1.1));
       const valleyW = rv.valley0 + (rv.valley1 - rv.valley0) * Math.pow(bestS, 0.85);
       if (best > valleyW) continue;
       const wl = riverLevel(rv, bestS);
-      const prof = wl - 2.4 + Math.max(0, best - halfCh) * 62;
+      // M15 真实河槽剖面: 槽内 U 形 (中心深 3~6m, 岸边 -0.45m) → 岸坡缓升 (~2.2% 至 100m 级滩肩) → 谷壁 (~11.5%)
+      let prof;
+      if (best <= halfCh) {
+        const t = best / halfCh;
+        const depthC = 2.6 + 1.9 * halfCh;                  // 主槽中心深 (m)
+        prof = wl - 0.45 - (depthC - 0.45) * (1 - t * t);
+        // 河心洲/浅滩 (辫状河道感): 中低频噪声抬升局部河床直到露出水面 (+1.4m)
+        if (halfCh > 0.42) {
+          const bn = fbm3(px * 12500 + 5.3, py * 12500 + 2.1, pz * 12500 + 7.7, 2, seed + 911);
+          const barM = smoothstep(0.57, 0.69, bn) * (0.40 + 0.60 * (1 - t * t));
+          prof += barM * (depthC + 1.3);
+        }
+      } else {
+        const dm = (best - halfCh) * 1000;                  // 槽缘外距离 (m)
+        const w1 = 120 + halfCh * 380;                      // 滩肩宽度 (m)
+        prof = wl - 0.45 + (dm < w1 ? dm * 0.022 : w1 * 0.022 + (dm - w1) * 0.115);
+      }
       const mk = 1 - smoothstep(valleyW * 0.45, valleyW, best);
       h = lerp(h, Math.min(h, prof), mk);
-      if (h < wl - 0.1 && best < halfCh + valleyW * 0.06) {
+      if (h < wl - 0.08 && best < halfCh + valleyW * 0.06) {
         const depth = wl - h;
         if (!st.hit || depth > st.depth) { st.water = wl; st.depth = depth; st.hit = true; }
       }
+      // 河岸砾石带权重 (非淹没区/河心洲着色与生态用): 槽内及槽缘→滩肩
+      const bankW = halfCh * 1.32 + 0.07;
+      const bf = (1 - smoothstep(halfCh * 0.96, bankW, best)) * mk;
+      if (bf > st.bank) { st.bank = bf; st.riverH = wl; }
     }
     st.h = h;
   }
@@ -986,13 +1015,16 @@ export function createWorld(config) {
       const u = Math.sqrt((rx * rx) / (lk.a * lk.a) + (ry * ry) / (lk.b * lk.b));
       if (u > 1.3) continue;
       const level = lk.level;
-      const floor = level - 1.2 - lk.depth * (1 - Math.min(1, u * u));
-      const mk = 1 - smoothstep(0.90, 1.18, u);
+      // M15: 湖盆 U 形底 + 岸线缓滩 (u>0.86 起抬升, 形成浅水滩→砂岸)
+      const floor = level - 1.2 - lk.depth * (1 - Math.min(1, u * u)) + Math.max(0, u - 0.86) * 17.0;
+      const mk = 1 - smoothstep(0.92, 1.22, u);
       h = lerp(h, Math.min(h, floor), mk);
       if (h < level && u < 1.24) {
         const depth = level - h;
         if (!st.hit || depth > st.depth) { st.water = level; st.depth = depth; st.hit = true; }
       }
+      const bfk = (1 - smoothstep(0.97, 1.24, u)) * mk;
+      if (bfk > st.lakeBank) { st.lakeBank = bfk; st.lakeH = level; }
     }
     st.h = h;
   }
@@ -1143,7 +1175,7 @@ export function createWorld(config) {
   }
 
   /* ---------------- 主采样 ---------------- */
-  const _st = { h: 0, water: 0, depth: 0, hit: false };
+  const _st = { h: 0, water: 0, depth: 0, hit: false, bank: 0, riverH: 0, lakeBank: 0, lakeH: 0 };
   const _res = {
     h: 0, water: NaN, depth: 0, temp: 0, moist: 0, biome: 'ocean', r: 0, g: 0, b: 0, land: false, sd: 0, fert: 0,
   };
@@ -1174,7 +1206,7 @@ export function createWorld(config) {
     }
 
     let h = landElev(px, py, pz, qx, qy, qz, sd);
-    _st.h = h; _st.water = 0; _st.depth = 0; _st.hit = false;
+    _st.h = h; _st.water = 0; _st.depth = 0; _st.hit = false; _st.bank = 0; _st.riverH = 0; _st.lakeBank = 0; _st.lakeH = 0;
     riverCarve(px, py, pz, _st);
     lakeCarve(px, py, pz, _st);
     h = _st.h;
@@ -1236,6 +1268,17 @@ export function createWorld(config) {
       res.r = lerp(res.r, mr, k); res.g = lerp(res.g, mg, k); res.b = lerp(res.b, mb, k);
       if (cw > 0.5) biome = 'meadow';
     }
+    // M15: 河岸砾石 / 湖岸沙滩 着色带 (滩肩/岸坡 → 灰褐砾石或浅沙; 岸边不长密林)
+    const rivK = _st.bank * (1 - smoothstep(0.0, 4.6, h - _st.riverH));
+    const lakK = _st.lakeBank * 0.82 * (1 - smoothstep(0.0, 4.0, h - _st.lakeH));
+    const shoreK = Math.max(rivK, lakK);
+    if (shoreK > 0.01) {
+      const gv = 0.88 + 0.26 * vF;
+      const gr = 0.54 * gv, gg = 0.51 * gv, gb = 0.43 * gv;
+      const k = Math.min(0.78, shoreK);
+      res.r = lerp(res.r, gr, k); res.g = lerp(res.g, gg, k); res.b = lerp(res.b, gb, k);
+      if (k > 0.40) biome = 'beach';
+    }
     res.h = h; res.water = NaN; res.depth = 0; res.temp = temp; res.moist = moist;
     res.biome = biome; res.land = true;
     return res;
@@ -1253,7 +1296,7 @@ export function createWorld(config) {
     const sd = landSD(qx, qy, qz, false);
     if (sd >= 0) return -oceanDepth(sd, qx, qy, qz);
     const h = landElev(px, py, pz, qx, qy, qz, sd);
-    _st.h = h; _st.water = 0; _st.depth = 0; _st.hit = false;
+    _st.h = h; _st.water = 0; _st.depth = 0; _st.hit = false; _st.bank = 0; _st.riverH = 0; _st.lakeBank = 0; _st.lakeH = 0;
     riverCarve(px, py, pz, _st);
     lakeCarve(px, py, pz, _st);
     return applyPads(px, py, pz, _st.h); // 起降点/地点整平 + 净空走廊 (与 sample 逐位一致)

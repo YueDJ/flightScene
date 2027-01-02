@@ -214,8 +214,8 @@ export function createWater(world) {
       const sl = Math.hypot(sx, sy, sz) || 1; sx /= sl; sy /= sl; sz /= sl;
       const half = 0.5 * (rv.width0 + (rv.width1 - rv.width0) * Math.pow(clamp(p.s, 0, 1), 1.1)); // km
       const taper = Math.min(1, 0.35 + p.s * 6.0);
-      const wm = half * 0.86 * taper * 1000; // m
-      const rr = R + p.wl + 0.40;
+      const wm = half * 1.0 * taper * 1000; // m (覆盖至水边线)
+      const rr = R + p.wl + 0.08;
       const j = Math.min(ns - 1, i + 1), ii = Math.max(0, i - 1);
       const dWL = st[ii].wl - st[j].wl, dS = Math.max(20, arc[j] - arc[ii]);
       const rapid = clamp((dWL / dS) * 85, 0, 1);
@@ -256,7 +256,7 @@ export function createWater(world) {
   for (const lk of world.lakes || []) {
     const a = lk.a, b = lk.b, cr = lk.cr, sr = lk.sr;
     const ex = lk.ex, ey = lk.ey, ez = lk.ez, nx = lk.nx, ny = lk.ny, nz = lk.nz;
-    const level = lk.level || 0, rr = R + (level - 0.25);
+    const level = lk.level || 0, rr = R + (level + 0.02);
     const N1 = SEG + 1, ext = 1.06;
     const pos = new Float32Array(N1 * N1 * 3), uv = new Float32Array(N1 * N1 * 2);
     const aDepth = new Float32Array(N1 * N1), aFlow = new Float32Array(N1 * N1 * 3), aRapid = new Float32Array(N1 * N1), aHalfW = new Float32Array(N1 * N1), aV = new Float32Array(N1 * N1);

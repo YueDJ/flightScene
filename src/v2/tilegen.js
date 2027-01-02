@@ -105,7 +105,7 @@ export function createTileGen(cfg, seg = V2_SEG) {
         const k = j * N + i;
         const sm = world.sample(gLat[g], gLon[g]);
         if (sm.land && sm.water === sm.water) {
-          const lim = sm.water - 1.6;
+          const lim = sm.water - 0.9;
           if (gh[g] > lim) gh[g] = lim;
         }
         sLand[k] = sm.land ? 1 : 0;
